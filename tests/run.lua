@@ -99,6 +99,33 @@ local function ref_decoder()
     end
 end
 
+---------------------------------------------------------------------------
+print("\n[unit] dfpwm decoder state")
+do
+    local D = dofile("src/shared/dfpwm.lua")
+    math.randomseed(4242)
+    local parts = {}
+    for i = 1, 3000 do parts[i] = string.char(math.random(0, 255)) end
+    local data = table.concat(parts)
+    local whole = ref_decoder()(data)
+    local dec, get_state = D.decoder()
+    local mine = dec(data)
+    local same = #mine == #whole
+    for i = 1, #whole do if mine[i] ~= whole[i] then same = false; break end end
+    check(same, "decoder output matches cc.audio.dfpwm")
+    local st = D.advance(D.INITIAL, data)
+    check(table.concat(st, ",") == table.concat(get_state(), ","), "advance() reaches the same state as decoding")
+    -- Start decoding at any byte using the state there: identical to decoding from the start.
+    local ok = true
+    for _, cut in ipairs({ 1, 7, 500, 1999, 2999 }) do
+        local seeded = D.decoder(D.decode_state(D.encode_state(D.advance(D.INITIAL, data:sub(1, cut)))))(data:sub(cut + 1))
+        for i = 1, #seeded do if seeded[i] ~= whole[cut * 8 + i] then ok = false; break end end
+    end
+    check(ok, "a decoder seeded with the state mid-stream matches one that heard everything")
+    check(D.decode_state("") == nil and D.decode_state("1:2:3:4") == nil and D.decode_state("999:0:0:0") == nil
+        and D.decode_state("a:b:c:d") == nil, "malformed decoder state is rejected")
+end
+
 local function rand_bytes(n, seed)
     math.randomseed(seed)
     local t = {}
@@ -293,7 +320,7 @@ check(sync, "speakers on different computers start every chunk on the same tick"
 local a3, start3 = flatten(sp3[1])
 local offset = math.floor((start3 - start1) * 48 + 0.5)
 local mism, cmp = 0, 0
-for i = 4800, #a3 do
+for i = 1, #a3 do
     local j = i + offset
     if a1[j] then
         cmp = cmp + 1
@@ -301,7 +328,7 @@ for i = 4800, #a3 do
     end
 end
 check(start3 and start3 > start1 + 6000, "late speaker joined mid-song", start3 and (start3 - start1))
-check(cmp > 48000 and mism / cmp < 0.001, "late speaker is sample-aligned with the others",
+check(cmp > 48000 and mism == 0, "late speaker is sample-aligned with the others",
     ("compared %d samples, %d mismatched"):format(cmp, mism))
 
 local a4 = flatten(sp4[1])
@@ -323,6 +350,11 @@ print(("  info speaker CPU: %.1f ms per second of audio (host Lua); master %.1f 
 
 -- Floppy swapping happened: all three disks went through a drive.
 check(disk1.id and disk2.id and disk3.id, "every floppy was mounted at some point")
+
+---------------------------------------------------------------------------
+print("\n[integration] late joiners at many points in a song")
+dofile("tests/late_join.lua")({ check = check, Sim = Sim, master_src = master_src, speaker_src = speaker_baked,
+    ref_decoder = ref_decoder, rand_bytes = rand_bytes })
 
 ---------------------------------------------------------------------------
 print("\n[integration] drag-and-drop import")

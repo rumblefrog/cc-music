@@ -137,7 +137,8 @@ P.SAMPLES_PER_MS = 48
 P.MAX_SKEW = 15000      -- messages older/newer than this (ms) are rejected
 
 -- Message kinds
-P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100        payload = dfpwm
+P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100|dec     payload = dfpwm
+                   --   dec = DFPWM decoder state at the start of the chunk (see shared.dfpwm)
 P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
 P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
 P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source
@@ -214,6 +215,110 @@ P.hex = sha.hex
 P.sha256 = sha.sha256
 
 return P
+
+end
+__modules["shared.dfpwm"] = function(...)
+-- DFPWM decoder shared by the master and the speakers (identical output to cc.audio.dfpwm).
+--
+-- The decoder carries state from one sample to the next (the predictor's charge and strength, the
+-- previous bit, and the low-pass filter), so the output for a chunk depends on every bit before it.
+-- A speaker that joins mid-song has not seen those bits. The master therefore runs the same state
+-- machine over the stream (without producing samples) and sends the state at the start of every
+-- chunk, so a late speaker decodes exactly what the others are playing.
+--
+-- State is four integers: charge (-128..127), strength (0..1023), previous bit (0/1), low-pass
+-- (-128..127). A fresh decoder starts at 0, 0, 0, 0.
+
+local D = {}
+
+local floor = math.floor
+
+-- BITS[b * 8 + j] is bit j (1 = least significant) of byte b.
+local BITS = {}
+for b = 0, 255 do
+    local x = b
+    for j = 1, 8 do BITS[b * 8 + j] = x % 2 == 1; x = (x - x % 2) / 2 end
+end
+
+D.INITIAL = { 0, 0, 0, 0 }
+
+--- A decoder function `decode(input) -> pcm`, starting from `state` (default: fresh). `get_state()`
+--- returns the state after everything decoded so far.
+function D.decoder(state)
+    state = state or D.INITIAL
+    local charge, strength, pbit, lpc = state[1], state[2], state[3] == 1, state[4]
+    local byte = string.byte
+    local function decode(input)
+        local out, n = {}, 0
+        for i = 1, #input do
+            local base = byte(input, i) * 8
+            for j = 1, 8 do
+                local bit = BITS[base + j]
+                local target = bit and 127 or -128
+                local nc = charge + floor((strength * (target - charge) + 512) / 1024)
+                if nc == charge and nc ~= target then nc = nc + (bit and 1 or -1) end
+                if bit == pbit then
+                    if strength ~= 1023 then strength = strength + 1 end
+                elseif strength ~= 0 then
+                    strength = strength - 1
+                end
+                if strength < 8 then strength = 8 end
+                -- The antijerk filter averages with the previous charge when the bit flips.
+                local aj = nc
+                if bit ~= pbit then aj = floor((nc + charge + 1) / 2) end
+                charge, pbit = nc, bit
+                lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
+                n = n + 1
+                out[n] = lpc
+            end
+        end
+        return out
+    end
+    local function get_state() return { charge, strength, pbit and 1 or 0, lpc } end
+    return decode, get_state
+end
+
+--- The state after decoding `input` from `state`, without producing samples (used by the master).
+function D.advance(state, input)
+    local charge, strength, pbit, lpc = state[1], state[2], state[3] == 1, state[4]
+    local byte = string.byte
+    for i = 1, #input do
+        local base = byte(input, i) * 8
+        for j = 1, 8 do
+            local bit = BITS[base + j]
+            local target = bit and 127 or -128
+            local nc = charge + floor((strength * (target - charge) + 512) / 1024)
+            if nc == charge and nc ~= target then nc = nc + (bit and 1 or -1) end
+            if bit == pbit then
+                if strength ~= 1023 then strength = strength + 1 end
+            elseif strength ~= 0 then
+                strength = strength - 1
+            end
+            if strength < 8 then strength = 8 end
+            local aj = nc
+            if bit ~= pbit then aj = floor((nc + charge + 1) / 2) end
+            charge, pbit = nc, bit
+            lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
+        end
+    end
+    return { charge, strength, pbit and 1 or 0, lpc }
+end
+
+--- State <-> header field, e.g. "-12:340:1:-5".
+function D.encode_state(s)
+    return ("%d:%d:%d:%d"):format(s[1], s[2], s[3], s[4])
+end
+
+function D.decode_state(str)
+    if type(str) ~= "string" then return nil end
+    local c, s, b, l = str:match("^(%-?%d+):(%d+):([01]):(%-?%d+)$")
+    if not c then return nil end
+    c, s, b, l = tonumber(c), tonumber(s), tonumber(b), tonumber(l)
+    if c < -128 or c > 127 or s > 1023 or l < -128 or l > 127 then return nil end
+    return { c, s, b, l }
+end
+
+return D
 
 end
 __modules["master.util"] = function(...)
@@ -1106,8 +1211,11 @@ local function send(fields, payload)
     modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx, fields, payload))
 end
 
-function N.audio(stream, idx, play_at, vol, data)
-    send({ proto.AUDIO, stream, idx, play_at, math.floor(vol * 100 + 0.5) }, data)
+function N.audio(stream, idx, play_at, vol, data, dec_state)
+    -- play_at can fall mid-millisecond (a song chained after one whose length isn't a whole number
+    -- of ms); keep enough digits for speakers to line up to the sample.
+    if play_at ~= math.floor(play_at) then play_at = ("%.3f"):format(play_at) end
+    send({ proto.AUDIO, stream, idx, play_at, math.floor(vol * 100 + 0.5), dec_state or "" }, data)
 end
 
 function N.stop(stream)
@@ -1213,6 +1321,7 @@ local L = require("master.library")
 local Ch = require("master.changer")
 local N = require("master.net")
 local proto = require("shared.proto")
+local dfpwm = require("shared.dfpwm")
 
 local P = {}
 P.queue = {}            -- { {id=song_id, auto=bool}, ... }
@@ -1341,7 +1450,7 @@ local function open_seg(song, off, t0)
     -- The drive took time to load: never schedule in the past.
     t0 = math.max(t0, U.epoch() + cfg.start_delay_ms)
     local s = { song = song, stream = stream_counter, drive = d, handle = h,
-        base_off = off, off = off, t0 = t0, idx = 0, done = false, end_at = t0 }
+        base_off = off, off = off, t0 = t0, idx = 0, done = false, end_at = t0, dec = dfpwm.INITIAL }
     segs[#segs + 1] = s
     return s
 end
@@ -1408,7 +1517,9 @@ local function pump()
                 break
             end
             local play_at = s.t0 + (s.off - s.base_off) / BPMS
-            N.audio(s.stream, s.idx, math.floor(play_at), P.volume, data)
+            -- Send the decoder state with the chunk so a speaker that joins here decodes in step.
+            N.audio(s.stream, s.idx, play_at, P.volume, data, dfpwm.encode_state(s.dec))
+            s.dec = dfpwm.advance(s.dec, data)
             s.idx = s.idx + 1
             s.off = s.off + #data
             s.end_at = s.t0 + (s.off - s.base_off) / BPMS
@@ -2586,7 +2697,7 @@ return A
 
 end
 __modules["speaker_source"] = function(...)
-return { build = "c0a66141", source = [[
+return { build = "47f53f87", source = [[
 -- Jukebox speaker
 -- Built from https://github.com/rumblefrog/cc-music by tools/build.lua. Do not edit; edit src/ instead.
 local __base_require = require
@@ -2726,7 +2837,8 @@ P.SAMPLES_PER_MS = 48
 P.MAX_SKEW = 15000      -- messages older/newer than this (ms) are rejected
 
 -- Message kinds
-P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100        payload = dfpwm
+P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100|dec     payload = dfpwm
+                   --   dec = DFPWM decoder state at the start of the chunk (see shared.dfpwm)
 P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
 P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
 P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source
@@ -2805,40 +2917,38 @@ P.sha256 = sha.sha256
 return P
 
 end
--- entry point
--- Jukebox speaker client.
+__modules["shared.dfpwm"] = function(...)
+-- DFPWM decoder shared by the master and the speakers (identical output to cc.audio.dfpwm).
 --
--- Install as /startup.lua on any computer with an ender (or wireless) modem and one or more speakers.
--- It listens for signed audio from the master, decodes it and plays it at the exact time the master
--- asked for, so every speaker on the network stays in sync, including ones that boot mid-song.
--- The master can push a new version of this file over the air (signed), so it rarely needs touching.
+-- The decoder carries state from one sample to the next (the predictor's charge and strength, the
+-- previous bit, and the low-pass filter), so the output for a chunk depends on every bit before it.
+-- A speaker that joins mid-song has not seen those bits. The master therefore runs the same state
+-- machine over the stream (without producing samples) and sends the state at the start of every
+-- chunk, so a late speaker decodes exactly what the others are playing.
+--
+-- State is four integers: charge (-128..127), strength (0..1023), previous bit (0/1), low-pass
+-- (-128..127). A fresh decoder starts at 0, 0, 0, 0.
 
-local proto = require("shared.proto")
+local D = {}
 
-local BUILD = "c0a66141"   -- replaced by the build script with a hash of this file
-local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
-local KEY_PATH = "/.jukebox/key"
-local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
-local HELLO_EVERY = 5               -- seconds between presence announcements
-local MASTER_TIMEOUT_MS = 15000
-
-local epoch = function() return os.epoch("utc") end
 local floor = math.floor
 
----------------------------------------------------------------------------
--- DFPWM decoder (identical output to cc.audio.dfpwm, inlined for speed)
----------------------------------------------------------------------------
+-- BITS[b * 8 + j] is bit j (1 = least significant) of byte b.
 local BITS = {}
 for b = 0, 255 do
     local x = b
     for j = 1, 8 do BITS[b * 8 + j] = x % 2 == 1; x = (x - x % 2) / 2 end
 end
 
-local function make_decoder()
-    local charge, strength, pbit = 0, 0, false
-    local lpc, pcharge, pbit2 = 0, 0, false
+D.INITIAL = { 0, 0, 0, 0 }
+
+--- A decoder function `decode(input) -> pcm`, starting from `state` (default: fresh). `get_state()`
+--- returns the state after everything decoded so far.
+function D.decoder(state)
+    state = state or D.INITIAL
+    local charge, strength, pbit, lpc = state[1], state[2], state[3] == 1, state[4]
     local byte = string.byte
-    return function(input)
+    local function decode(input)
         local out, n = {}, 0
         for i = 1, #input do
             local base = byte(input, i) * 8
@@ -2853,10 +2963,10 @@ local function make_decoder()
                     strength = strength - 1
                 end
                 if strength < 8 then strength = 8 end
-                charge, pbit = nc, bit
+                -- The antijerk filter averages with the previous charge when the bit flips.
                 local aj = nc
-                if bit ~= pbit2 then aj = floor((nc + pcharge + 1) / 2) end
-                pcharge, pbit2 = nc, bit
+                if bit ~= pbit then aj = floor((nc + charge + 1) / 2) end
+                charge, pbit = nc, bit
                 lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
                 n = n + 1
                 out[n] = lpc
@@ -2864,7 +2974,73 @@ local function make_decoder()
         end
         return out
     end
+    local function get_state() return { charge, strength, pbit and 1 or 0, lpc } end
+    return decode, get_state
 end
+
+--- The state after decoding `input` from `state`, without producing samples (used by the master).
+function D.advance(state, input)
+    local charge, strength, pbit, lpc = state[1], state[2], state[3] == 1, state[4]
+    local byte = string.byte
+    for i = 1, #input do
+        local base = byte(input, i) * 8
+        for j = 1, 8 do
+            local bit = BITS[base + j]
+            local target = bit and 127 or -128
+            local nc = charge + floor((strength * (target - charge) + 512) / 1024)
+            if nc == charge and nc ~= target then nc = nc + (bit and 1 or -1) end
+            if bit == pbit then
+                if strength ~= 1023 then strength = strength + 1 end
+            elseif strength ~= 0 then
+                strength = strength - 1
+            end
+            if strength < 8 then strength = 8 end
+            local aj = nc
+            if bit ~= pbit then aj = floor((nc + charge + 1) / 2) end
+            charge, pbit = nc, bit
+            lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
+        end
+    end
+    return { charge, strength, pbit and 1 or 0, lpc }
+end
+
+--- State <-> header field, e.g. "-12:340:1:-5".
+function D.encode_state(s)
+    return ("%d:%d:%d:%d"):format(s[1], s[2], s[3], s[4])
+end
+
+function D.decode_state(str)
+    if type(str) ~= "string" then return nil end
+    local c, s, b, l = str:match("^(%-?%d+):(%d+):([01]):(%-?%d+)$")
+    if not c then return nil end
+    c, s, b, l = tonumber(c), tonumber(s), tonumber(b), tonumber(l)
+    if c < -128 or c > 127 or s > 1023 or l < -128 or l > 127 then return nil end
+    return { c, s, b, l }
+end
+
+return D
+
+end
+-- entry point
+-- Jukebox speaker client.
+--
+-- Install as /startup.lua on any computer with an ender (or wireless) modem and one or more speakers.
+-- It listens for signed audio from the master, decodes it and plays it at the exact time the master
+-- asked for, so every speaker on the network stays in sync, including ones that boot mid-song.
+-- The master can push a new version of this file over the air (signed), so it rarely needs touching.
+
+local proto = require("shared.proto")
+local dfpwm = require("shared.dfpwm")
+
+local BUILD = "47f53f87"   -- replaced by the build script with a hash of this file
+local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
+local KEY_PATH = "/.jukebox/key"
+local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
+local HELLO_EVERY = 5               -- seconds between presence announcements
+local MASTER_TIMEOUT_MS = 15000
+
+local epoch = function() return os.epoch("utc") end
+local floor = math.floor
 
 ---------------------------------------------------------------------------
 -- Setup: key, modem, speakers
@@ -2954,6 +3130,13 @@ local function trim(pcm, n)
     return out
 end
 
+local function pad(pcm, n)
+    local out = {}
+    for i = 1, n do out[i] = 0 end
+    for i = 1, #pcm do out[n + i] = pcm[i] end
+    return out
+end
+
 local function schedule(at)
     local delay = (at - epoch()) / 1000
     if delay < 0 then delay = 0 end
@@ -2967,10 +3150,11 @@ local function prepare(c, now)
         if c.play_at > now + 25 then schedule(c.play_at); return "wait" end
         local late = now - c.play_at
         if late >= c.dur - 20 then return "drop" end
-        if late > 10 then
-            local n = floor(late * proto.SAMPLES_PER_MS)
-            c.pcm = trim(c.pcm, n); c.dur = c.dur - n / proto.SAMPLES_PER_MS
-        end
+        -- Line up to the sample: trim what we're late by, or lead with a moment of silence when the
+        -- slot is a little ahead (a song chained after another can start mid-tick).
+        local n = floor(late * proto.SAMPLES_PER_MS + 0.5)
+        if n > 0 then c.pcm = trim(c.pcm, n) elseif n < 0 then c.pcm = pad(c.pcm, -n) end
+        c.dur = #c.pcm / proto.SAMPLES_PER_MS
         c.start_at = now
     else
         local drift = expected_end - c.play_at
@@ -3051,7 +3235,11 @@ local function handle(msg)
     if kind == proto.AUDIO then
         local stream, idx = tonumber(f[5]), tonumber(f[6])
         local play_at, vol = tonumber(f[7]), (tonumber(f[8]) or 100) / 100
-        if dec_stream ~= stream or dec_idx ~= idx - 1 then decoder = make_decoder() end
+        -- The master sends the decoder state at the start of each chunk. Seeding from it means a
+        -- speaker that joins mid-song (or missed a chunk) decodes exactly what the others play.
+        local state = dfpwm.decode_state(f[9])
+        if state then decoder = dfpwm.decoder(state)
+        elseif not decoder or dec_stream ~= stream or dec_idx ~= idx - 1 then decoder = dfpwm.decoder() end
         dec_stream, dec_idx = stream, idx
         local pcm = decoder(msg[3])
         if #pcm == 0 then return end
