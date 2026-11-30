@@ -1,0 +1,3283 @@
+-- Jukebox master
+-- Built from https://github.com/rumblefrog/cc-music by tools/build.lua. Do not edit; edit src/ instead.
+local __base_require = require
+local __modules, __loaded = {}, {}
+local function require(name)
+    local v = __loaded[name]
+    if v ~= nil then return v end
+    local f = __modules[name]
+    if not f then return __base_require(name) end
+    v = f(name)
+    if v == nil then v = true end
+    __loaded[name] = v
+    return v
+end
+__modules["shared.sha256"] = function(...)
+-- SHA-256 and HMAC-SHA256 in pure Lua (bit32), compatible with CC:Tweaked.
+-- Strings are treated as raw bytes. Digests are returned as 32-byte binary strings.
+
+local band, bxor, bnot, rrotate, rshift = bit32.band, bit32.bxor, bit32.bnot, bit32.rrotate, bit32.rshift
+local byte, char, rep, floor, concat = string.byte, string.char, string.rep, math.floor, table.concat
+
+local K = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+local INIT = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
+local M32 = 4294967296
+
+local w = {}
+
+-- Process every complete 64-byte block of `s` into state H (in place).
+local function compress(H, s)
+    local h0, h1, h2, h3, h4, h5, h6, h7 = H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8]
+    for blk = 1, #s - 63, 64 do
+        for i = 0, 15 do
+            local a, b, c, d = byte(s, blk + i * 4, blk + i * 4 + 3)
+            w[i] = ((a * 256 + b) * 256 + c) * 256 + d
+        end
+        for i = 16, 63 do
+            local x, y = w[i - 15], w[i - 2]
+            local s0 = bxor(rrotate(x, 7), rrotate(x, 18), rshift(x, 3))
+            local s1 = bxor(rrotate(y, 17), rrotate(y, 19), rshift(y, 10))
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) % M32
+        end
+        local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
+        for i = 0, 63 do
+            local S1 = bxor(rrotate(e, 6), rrotate(e, 11), rrotate(e, 25))
+            local ch = bxor(band(e, f), band(bnot(e), g))
+            local t1 = h + S1 + ch + K[i + 1] + w[i]
+            local S0 = bxor(rrotate(a, 2), rrotate(a, 13), rrotate(a, 22))
+            local maj = bxor(band(a, b), band(a, c), band(b, c))
+            h, g, f, e, d, c, b, a = g, f, e, (d + t1) % M32, c, b, a, (t1 + S0 + maj) % M32
+        end
+        h0, h1, h2, h3 = (h0 + a) % M32, (h1 + b) % M32, (h2 + c) % M32, (h3 + d) % M32
+        h4, h5, h6, h7 = (h4 + e) % M32, (h5 + f) % M32, (h6 + g) % M32, (h7 + h) % M32
+    end
+    H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8] = h0, h1, h2, h3, h4, h5, h6, h7
+end
+
+local function u32be(x)
+    return char(floor(x / 16777216) % 256, floor(x / 65536) % 256, floor(x / 256) % 256, x % 256)
+end
+
+-- Finish hashing `msg`, given state H which already absorbed `prefix_len` bytes (a multiple of 64).
+local function finish(H, msg, prefix_len)
+    local len = #msg
+    local total_bits = (prefix_len + len) * 8
+    local tail = msg .. "\128" .. rep("\0", (55 - len) % 64)
+        .. u32be(floor(total_bits / M32)) .. u32be(total_bits % M32)
+    compress(H, tail)
+    local out = {}
+    for i = 1, 8 do out[i] = u32be(H[i]) end
+    return concat(out)
+end
+
+local function copy(H) return { H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8] } end
+
+local function sha256(msg)
+    return finish(copy(INIT), msg, 0)
+end
+
+local function xor_pad(key, v)
+    local out = {}
+    for i = 1, 64 do out[i] = char(bxor(byte(key, i) or 0, v)) end
+    return concat(out)
+end
+
+--- Build an HMAC-SHA256 function for a fixed key. The inner/outer pads are
+-- pre-absorbed so each call only hashes the message plus one extra block.
+local function hmac_for(key)
+    if #key > 64 then key = sha256(key) end
+    local Hi, Ho = copy(INIT), copy(INIT)
+    compress(Hi, xor_pad(key, 0x36))
+    compress(Ho, xor_pad(key, 0x5c))
+    return function(msg)
+        local inner = finish(copy(Hi), msg, 64)
+        return finish(copy(Ho), inner, 64)
+    end
+end
+
+local function hmac(key, msg) return hmac_for(key)(msg) end
+
+local function hex(s)
+    return (s:gsub(".", function(c) return ("%02x"):format(byte(c)) end))
+end
+
+return { sha256 = sha256, hmac = hmac, hmac_for = hmac_for, hex = hex }
+
+end
+__modules["shared.proto"] = function(...)
+-- Wire protocol shared by the master and the speakers.
+--
+-- Every message is a 4-element table sent with modem.transmit:
+--   { "JBX1", header, payload, tag }
+-- header  = "|"-joined fields: kind, sender session, sequence number, epoch ms, kind-specific fields...
+-- payload = raw string (DFPWM audio, serialized table, or Lua source)
+-- tag     = first 16 bytes of HMAC-SHA256(mac_key, header .. "\n" .. payload)
+--
+-- Messages from the master (kind A/X/I/U) are only accepted by speakers when the tag is valid and
+-- the (session, sequence, time) triple is fresh, so nobody without the secret can make speakers play,
+-- and recorded traffic cannot be replayed later.
+
+local sha = require("shared.sha256")
+
+local P = {}
+
+P.MAGIC = "JBX1"
+P.RATE = 6000           -- DFPWM bytes per second (48 kHz, 1 bit per sample)
+P.CHUNK = 6000          -- bytes per audio message (1 second)
+P.SAMPLES_PER_MS = 48
+P.MAX_SKEW = 15000      -- messages older/newer than this (ms) are rejected
+
+-- Message kinds
+P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100        payload = dfpwm
+P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
+P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
+P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source
+P.HELLO = "H"      -- speaker -> master:  H|sess|seq|t|computer_id|build|state|nspk      payload = label
+
+--- Derive the MAC function and the modem channel from the shared secret.
+function P.derive(secret)
+    local mac_key = sha.sha256("jukebox-mac:" .. secret)
+    local ch = sha.sha256("jukebox-channel:" .. secret)
+    local channel = 1000 + (ch:byte(1) * 256 + ch:byte(2)) % 60000
+    return { mac = sha.hmac_for(mac_key), channel = channel }
+end
+
+local function fmt(v)
+    if type(v) == "number" then
+        if v == math.floor(v) then return ("%d"):format(v) end
+        return tostring(v)
+    end
+    return tostring(v)
+end
+
+function P.encode(ctx, fields, payload)
+    payload = payload or ""
+    local parts = {}
+    for i = 1, #fields do parts[i] = fmt(fields[i]) end
+    local header = table.concat(parts, "|")
+    local tag = ctx.mac(header .. "\n" .. payload):sub(1, 16)
+    return { P.MAGIC, header, payload, tag }
+end
+
+--- Cheap structural check. Returns the header fields (strings) or nil.
+function P.parse(msg)
+    if type(msg) ~= "table" or msg[1] ~= P.MAGIC then return nil end
+    local header, payload, tag = msg[2], msg[3], msg[4]
+    if type(header) ~= "string" or type(payload) ~= "string" or type(tag) ~= "string" then return nil end
+    if #header > 512 or #tag ~= 16 then return nil end
+    local f = {}
+    for part in (header .. "|"):gmatch("([^|]*)|") do f[#f + 1] = part end
+    if #f < 4 then return nil end
+    f.seq = tonumber(f[3])
+    f.t = tonumber(f[4])
+    if not f.seq or not f.t then return nil end
+    return f
+end
+
+--- Expensive check: recompute the HMAC.
+function P.verify(ctx, msg)
+    return ctx.mac(msg[2] .. "\n" .. msg[3]):sub(1, 16) == msg[4]
+end
+
+--- Replay guard (one per remote sender).
+function P.new_guard() return { sess = nil, seq = -1, t = -1 } end
+
+function P.fresh(guard, f, now)
+    local t = f.t
+    if math.abs(t - now) > P.MAX_SKEW then return false end
+    if f[2] == guard.sess then return f.seq > guard.seq end
+    return t > guard.t
+end
+
+function P.commit(guard, f)
+    guard.sess, guard.seq = f[2], f.seq
+    if f.t > guard.t then guard.t = f.t end
+end
+
+--- Random hex string (not cryptographic; used for session ids).
+function P.random_id(n)
+    local out = {}
+    for i = 1, n or 8 do out[i] = ("%x"):format(math.random(0, 15)) end
+    return table.concat(out)
+end
+
+P.hex = sha.hex
+P.sha256 = sha.sha256
+
+return P
+
+end
+__modules["master.util"] = function(...)
+-- Small helpers shared by the master modules.
+local U = {}
+
+U.DIR = "/jukebox"
+
+function U.epoch() return os.epoch("utc") end
+
+function U.read_file(path)
+    local h = fs.open(path, "rb")
+    if not h then return nil end
+    local s = h.readAll()
+    h.close()
+    return s
+end
+
+function U.write_file(path, data)
+    local dir = fs.getDir(path)
+    if dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
+    local tmp = path .. ".tmp"
+    local h = assert(fs.open(tmp, "wb"))
+    h.write(data)
+    h.close()
+    if fs.exists(path) then fs.delete(path) end
+    fs.move(tmp, path)
+end
+
+function U.load_table(path)
+    local s = U.read_file(path)
+    if not s then return nil end
+    local ok, t = pcall(textutils.unserialize, s)
+    if ok and type(t) == "table" then return t end
+    return nil
+end
+
+function U.save_table(path, t)
+    U.write_file(path, textutils.serialize(t, { compact = true }))
+end
+
+function U.fmt_time(ms)
+    if not ms or ms < 0 then ms = 0 end
+    local s = math.floor(ms / 1000)
+    local h = math.floor(s / 3600)
+    if h > 0 then return ("%d:%02d:%02d"):format(h, math.floor(s / 60) % 60, s % 60) end
+    return ("%d:%02d"):format(math.floor(s / 60), s % 60)
+end
+
+function U.clamp(x, lo, hi)
+    if x < lo then return lo end
+    if x > hi then return hi end
+    return x
+end
+
+-- Pad or cut a string to exactly n characters.
+function U.fit(s, n)
+    s = tostring(s or "")
+    if n <= 0 then return "" end
+    if #s > n then
+        if n <= 1 then return s:sub(1, n) end
+        return s:sub(1, n - 1) .. "\187" -- »
+    end
+    return s .. (" "):rep(n - #s)
+end
+
+function U.shuffle(t)
+    for i = #t, 2, -1 do
+        local j = math.random(1, i)
+        t[i], t[j] = t[j], t[i]
+    end
+    return t
+end
+
+-- Ring-buffer log, shown on the master's terminal.
+U.logs = {}
+function U.log(fmt, ...)
+    local msg = select("#", ...) > 0 and fmt:format(...) or fmt
+    local line = os.date and (os.date("%H:%M:%S ") .. msg) or msg
+    table.insert(U.logs, line)
+    if #U.logs > 200 then table.remove(U.logs, 1) end
+    os.queueEvent("jb_log")
+end
+
+-- Wake every task that waits on state changes.
+function U.changed(what)
+    os.queueEvent("jb_changed", what or "")
+end
+
+return U
+
+end
+__modules["master.config"] = function(...)
+-- Master configuration. Defaults work with auto-detection; override in /jukebox/config.lua,
+-- a Lua table such as:  { monitor = "monitor_3", text_scale = 0.5, inventories = { "minecraft:chest_0" } }
+local U = require("master.util")
+
+local C = {}
+
+C.defaults = {
+    title = "Jukebox",
+    monitor = nil,          -- peripheral name; default = largest attached advanced monitor
+    text_scale = 1,         -- monitor text scale (0.5 .. 5)
+    modem = nil,            -- wireless/ender modem name; default = first wireless modem found
+    inventories = nil,      -- list of chest names that hold song floppies; default = every inventory on the network
+    drives = nil,           -- list of disk drive names to use; default = every drive found
+    start_delay_ms = 700,   -- head start given to speakers before a new stream begins
+    lead_ms = 2500,         -- how far ahead of real time audio is sent
+    autoplay = true,        -- when the queue runs out, keep playing random songs
+    auto_update_speakers = true,
+    volume = 3.0,           -- initial volume (0 .. 3); 3 is the speaker maximum
+}
+
+function C.load()
+    local cfg = {}
+    for k, v in pairs(C.defaults) do cfg[k] = v end
+    local path = U.DIR .. "/config.lua"
+    local user = U.load_table(path)
+    if user then
+        for k, v in pairs(user) do cfg[k] = v end
+    elseif not fs.exists(path) then
+        U.write_file(path, "-- Jukebox master settings. Uncomment and edit, then reboot.\n{\n" ..
+            "  -- monitor = \"monitor_0\",\n" ..
+            "  -- text_scale = 1,\n" ..
+            "  -- inventories = { \"minecraft:chest_0\" },\n" ..
+            "  -- drives = { \"drive_0\", \"drive_1\" },\n" ..
+            "  -- autoplay = true,\n" ..
+            "  -- title = \"Jukebox\",\n" ..
+            "}\n")
+    end
+    return cfg
+end
+
+return C
+
+end
+__modules["master.keys"] = function(...)
+-- Shared secret management. The secret never leaves the master except on the installer floppy
+-- and when shown on the master's own terminal.
+local U = require("master.util")
+local sha = require("shared.sha256")
+
+local K = {}
+local PATH = U.DIR .. "/secret"
+local ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" -- 32 symbols, no 0/O/1/I
+
+local function gather_entropy()
+    local parts = { tostring(os.epoch("utc")), tostring(os.clock()), tostring(os.getComputerID()),
+        tostring(os.time()), tostring(math.random()), tostring({}) }
+    -- Timing jitter: count loop iterations between millisecond ticks.
+    for _ = 1, 24 do
+        local start, n = os.epoch("utc"), 0
+        while os.epoch("utc") == start and n < 200000 do n = n + 1 end
+        parts[#parts + 1] = tostring(n)
+    end
+    return sha.sha256(table.concat(parts, ":"))
+end
+
+local function encode(bytes, n)
+    local out = {}
+    for i = 1, n do
+        local b = bytes:byte(i)
+        local v = b % 32 + 1
+        out[i] = ALPHABET:sub(v, v)
+    end
+    return table.concat(out)
+end
+
+function K.normalize(s)
+    return (s:gsub("[^%w]", ""):upper())
+end
+
+function K.load_or_create()
+    local s = U.read_file(PATH)
+    if s and K.normalize(s) ~= "" then return K.normalize(s) end
+    s = encode(gather_entropy(), 20) -- 100 bits
+    U.write_file(PATH, s)
+    U.log("Generated a new jukebox key")
+    return s
+end
+
+function K.set(s)
+    s = K.normalize(s)
+    if #s < 8 then return nil, "key too short (min 8 letters/digits)" end
+    U.write_file(PATH, s)
+    return s
+end
+
+--- "ABCDE-FGHIJ-..." for display.
+function K.pretty(s)
+    return (s:gsub("(%w%w%w%w%w)", "%1-"):gsub("%-$", ""))
+end
+
+return K
+
+end
+__modules["master.library"] = function(...)
+-- Song library: an index of every song on every floppy, cached on the master.
+--
+-- Each floppy holds <id>.dfpwm files at its root plus JSON manifests (songs.json / manifest-NN.json),
+-- each a JSON array of {id, file, title, artist, album, duration, bytes, disk}. Floppies are labelled
+-- "jb-NNN" from the manifest's disk number. Files without a manifest entry are still indexed using
+-- their filename as the title.
+local U = require("master.util")
+local proto = require("shared.proto")
+
+local L = {}
+local DB = U.DIR .. "/library.db"
+
+L.songs = {}       -- array of song records
+L.by_id = {}
+L.disks = {}       -- label -> { label=, songs=n, free=, capacity=, scanned=epoch }
+L.nbt = {}         -- inventory item nbt hash -> label | "blank"
+L.version = 0      -- bumped on every change (views use it to invalidate caches)
+
+local sorted_cache = {}
+
+local function touch()
+    L.version = L.version + 1
+    sorted_cache = {}
+    U.changed("library")
+end
+
+function L.label_for(n) return ("jb-%03d"):format(n) end
+function L.disk_number(label)
+    local n = label and label:match("^jb%-(%d+)$")
+    return n and tonumber(n)
+end
+
+function L.duration_ms(song) return math.floor((song.bytes or 0) / proto.RATE * 1000) end
+
+function L.load()
+    local t = U.load_table(DB)
+    if t then
+        L.songs = t.songs or {}
+        L.disks = t.disks or {}
+        L.nbt = t.nbt or {}
+    end
+    L.by_id = {}
+    for _, s in ipairs(L.songs) do L.by_id[s.id] = s end
+    touch()
+end
+
+function L.save()
+    local songs = {}
+    for i, s in ipairs(L.songs) do
+        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, album = s.album,
+            bytes = s.bytes, disk = s.disk }
+    end
+    U.save_table(DB, { songs = songs, disks = L.disks, nbt = L.nbt })
+end
+
+local function title_from_file(name)
+    local base = name:gsub("%.dfpwm$", "")
+    local artist, title = base:match("^(.-)%s+%-%s+(.+)$")
+    if not artist then artist, title = base:match("^(.-)__(.+)$") end
+    title = (title or base):gsub("[_]", " ")
+    artist = artist and artist:gsub("[_]", " ") or ""
+    return title, artist
+end
+
+local function str(v)
+    if v == nil or v == textutils.json_null then return "" end
+    return tostring(v)
+end
+
+--- Read every manifest and audio file at a mounted floppy's root.
+-- Returns songs (without .disk set), the disk number named by the manifests (or nil),
+-- and a list of warnings.
+function L.read_disk(mount)
+    local manifest, disk_no, warnings = {}, nil, {}
+    local files = fs.list(mount)
+    table.sort(files)
+    for _, name in ipairs(files) do
+        if name:lower():match("%.json$") and not fs.isDir(fs.combine(mount, name)) then
+            local data = U.read_file(fs.combine(mount, name))
+            local ok, recs = pcall(textutils.unserializeJSON, data or "")
+            if ok and type(recs) == "table" then
+                if recs.songs then recs = recs.songs end
+                for _, r in ipairs(recs) do
+                    if type(r) == "table" and type(r.file) == "string" then
+                        manifest[r.file] = r
+                        if disk_no == nil and tonumber(r.disk) then disk_no = tonumber(r.disk) end
+                    end
+                end
+            else
+                warnings[#warnings + 1] = "bad manifest " .. name
+            end
+        end
+    end
+    local songs = {}
+    for _, name in ipairs(files) do
+        if name:lower():match("%.dfpwm$") then
+            local path = fs.combine(mount, name)
+            local r = manifest[name] or {}
+            local t, a = title_from_file(name)
+            local song = {
+                id = str(r.id) ~= "" and str(r.id) or name:gsub("%.dfpwm$", ""),
+                file = name,
+                title = str(r.title) ~= "" and str(r.title) or t,
+                artist = str(r.artist) ~= "" and str(r.artist) or a,
+                album = str(r.album),
+                bytes = fs.getSize(path),
+            }
+            songs[#songs + 1] = song
+        end
+    end
+    return songs, disk_no, warnings
+end
+
+--- Replace everything we know about one disk.
+function L.set_disk(label, songs, free, capacity)
+    local keep = {}
+    for _, s in ipairs(L.songs) do
+        if s.disk ~= label then keep[#keep + 1] = s end
+    end
+    for _, s in ipairs(songs) do
+        s.disk = label
+        if L.by_id[s.id] and L.by_id[s.id].disk ~= label then
+            -- Same id on two disks: keep both, disambiguate the newcomer.
+            s.id = s.id .. "@" .. label
+        end
+        keep[#keep + 1] = s
+    end
+    L.songs = keep
+    L.by_id = {}
+    for _, s in ipairs(L.songs) do L.by_id[s.id] = s end
+    L.disks[label] = { label = label, songs = #songs, free = free, capacity = capacity, scanned = U.epoch() }
+    touch()
+    L.save()
+end
+
+function L.forget_disk(label)
+    L.set_disk(label, {}, nil, nil)
+    L.disks[label] = nil
+    L.save()
+end
+
+local function lower(s) return (s or ""):lower() end
+local function strip_article(s)
+    return (s:gsub("^the%s+", ""))
+end
+
+--- Songs sorted by "title" or "artist". Cached until the library changes.
+function L.sorted(mode)
+    local c = sorted_cache[mode]
+    if c then return c end
+    c = {}
+    for i, s in ipairs(L.songs) do c[i] = s end
+    if mode == "artist" then
+        for _, s in ipairs(c) do s._k = strip_article(lower(s.artist)) .. "\0" .. lower(s.title) end
+    else
+        for _, s in ipairs(c) do s._k = strip_article(lower(s.title)) end
+    end
+    table.sort(c, function(a, b) return a._k < b._k end)
+    sorted_cache[mode] = c
+    return c
+end
+
+--- Index of the first song whose sort key starts with `ch` (a letter, or "#" for anything else).
+function L.jump_index(list, ch)
+    ch = ch:lower()
+    for i, s in ipairs(list) do
+        local first = s._k:sub(1, 1)
+        if ch == "#" then
+            if not first:match("%a") then return i end
+        elseif first >= ch then
+            return i
+        end
+    end
+    return #list
+end
+
+function L.search(query)
+    query = lower(query)
+    if query == "" then return L.sorted("title") end
+    local words = {}
+    for w in query:gmatch("%S+") do words[#words + 1] = w end
+    local out = {}
+    for _, s in ipairs(L.sorted("title")) do
+        local hay = s._hay
+        if not hay then
+            hay = lower(s.title .. " " .. s.artist .. " " .. (s.album or ""))
+            s._hay = hay
+        end
+        local ok = true
+        for _, w in ipairs(words) do
+            if not hay:find(w, 1, true) then ok = false; break end
+        end
+        if ok then out[#out + 1] = s end
+    end
+    return out
+end
+
+function L.random()
+    if #L.songs == 0 then return nil end
+    return L.songs[math.random(1, #L.songs)]
+end
+
+return L
+
+end
+__modules["master.changer"] = function(...)
+-- Disk changer: moves song floppies between storage chests and disk drives on the wired network.
+--
+-- Uses only CC:Tweaked: any inventory on the wired modem network can push a floppy into a disk drive
+-- on the same network (chest.pushItems(drive, slot)) and pull it back out (chest.pullItems(drive, 1)).
+-- Floppies are identified by their label ("jb-NNN"), which is also the item's display name.
+local U = require("master.util")
+local L = require("master.library")
+
+local Ch = {}
+Ch.drives = {}      -- name -> { name, label, mount, locks, used, home }
+Ch.drive_list = {}
+Ch.invs = {}        -- inventory names
+Ch.loc = {}         -- label -> { inv, slot }   (floppies sitting in chests)
+Ch.unknown = {}     -- floppies in chests we haven't identified: { inv, slot, nbt }
+Ch.blanks = {}      -- never-used / empty floppies in chests: { inv, slot }
+Ch.status = "idle"
+
+local DISK_ITEM = "computercraft:disk"
+local busy = false
+local jobs = {}
+
+local function call(name, method, ...)
+    local ok, a, b = pcall(peripheral.call, name, method, ...)
+    if not ok then return nil, a end
+    return a, b
+end
+
+local function acquire()
+    while busy do os.pullEvent("jb_changer_free") end
+    busy = true
+end
+
+local function release()
+    busy = false
+    os.queueEvent("jb_changer_free")
+end
+
+local function set_status(s)
+    Ch.status = s
+    U.changed("changer")
+end
+
+local function contains(list, v)
+    for _, x in ipairs(list) do if x == v then return true end end
+    return false
+end
+
+function Ch.discover(cfg)
+    Ch.drive_list, Ch.invs = {}, {}
+    local old = Ch.drives
+    Ch.drives = {}
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "drive") then
+            if not cfg.drives or contains(cfg.drives, name) then
+                local d = old[name] or { name = name, locks = 0, used = 0 }
+                Ch.drives[name] = d
+                Ch.drive_list[#Ch.drive_list + 1] = d
+            end
+        elseif peripheral.hasType(name, "inventory") then
+            if not cfg.inventories or contains(cfg.inventories, name) then
+                Ch.invs[#Ch.invs + 1] = name
+            end
+        end
+    end
+    table.sort(Ch.drive_list, function(a, b) return a.name < b.name end)
+    table.sort(Ch.invs)
+end
+
+local function refresh_drive(d)
+    if call(d.name, "isDiskPresent") and call(d.name, "hasData") then
+        d.mount = call(d.name, "getMountPath")
+        d.label = call(d.name, "getDiskLabel")
+        d.present = true
+    else
+        d.mount, d.label = nil, nil
+        d.present = call(d.name, "isDiskPresent") and true or false
+    end
+end
+
+function Ch.refresh_drives()
+    for _, d in ipairs(Ch.drive_list) do refresh_drive(d) end
+end
+
+--- Re-read the contents of every storage chest. One peripheral call per chest, plus one per
+-- floppy we haven't seen before.
+function Ch.refresh_invs()
+    Ch.loc, Ch.unknown, Ch.blanks = {}, {}, {}
+    for _, inv in ipairs(Ch.invs) do
+        local items = call(inv, "list") or {}
+        for slot, item in pairs(items) do
+            if item.name == DISK_ITEM then
+                local label
+                if item.nbt == nil then
+                    label = "blank"   -- a floppy that has never been used has no components at all
+                else
+                    label = L.nbt[item.nbt]
+                    if not label then
+                        local detail = call(inv, "getItemDetail", slot)
+                        local dn = detail and detail.displayName
+                        if dn and L.disk_number(dn) then
+                            label = dn
+                            L.nbt[item.nbt] = dn
+                        end
+                    end
+                end
+                if label == "blank" then
+                    Ch.blanks[#Ch.blanks + 1] = { inv = inv, slot = slot }
+                elseif label == "foreign" then
+                    -- someone else's floppy (or the installer disk): leave it alone
+                elseif label then
+                    Ch.loc[label] = { inv = inv, slot = slot }
+                else
+                    Ch.unknown[#Ch.unknown + 1] = { inv = inv, slot = slot, nbt = item.nbt }
+                end
+            end
+        end
+    end
+end
+
+function Ch.refresh()
+    Ch.refresh_drives()
+    Ch.refresh_invs()
+    U.changed("changer")
+end
+
+--- Where is a disk? Returns "drive", drive | "chest", loc | nil
+function Ch.where(label)
+    for _, d in ipairs(Ch.drive_list) do
+        if d.label == label and d.mount then return "drive", d end
+    end
+    if Ch.loc[label] then return "chest", Ch.loc[label] end
+    return nil
+end
+
+local function free_slot_in(inv)
+    local size = call(inv, "size")
+    local items = call(inv, "list")
+    if not size or not items then return nil end
+    for slot = 1, size do
+        if not items[slot] then return slot end
+    end
+    return nil
+end
+
+-- Move whatever is in drive d back into a chest. Must hold the lock.
+local function unload(d)
+    if not call(d.name, "isDiskPresent") then d.label, d.mount = nil, nil; return true end
+    local label = call(d.name, "getDiskLabel")
+    local targets = {}
+    if d.home then targets[1] = d.home end
+    for _, inv in ipairs(Ch.invs) do targets[#targets + 1] = { inv = inv } end
+    for _, t in ipairs(targets) do
+        local slot = t.slot or free_slot_in(t.inv)
+        if slot then
+            local moved = call(t.inv, "pullItems", d.name, 1, 1, slot)
+            if moved == 1 then
+                if label and L.disk_number(label) then
+                    Ch.loc[label] = { inv = t.inv, slot = slot }
+                    local item = (call(t.inv, "getItemDetail", slot)) or {}
+                    if item.nbt then L.nbt[item.nbt] = label end
+                else
+                    Ch.blanks[#Ch.blanks + 1] = { inv = t.inv, slot = slot }
+                end
+                d.label, d.mount, d.home = nil, nil, nil
+                return true
+            end
+        end
+    end
+    U.log("No room to unload %s from %s", tostring(label), d.name)
+    return false
+end
+
+local function pick_drive(avoid)
+    local best
+    for _, d in ipairs(Ch.drive_list) do
+        if d.locks == 0 and d ~= avoid then
+            if not d.present then return d end
+            if not best or d.used < best.used then best = d end
+        end
+    end
+    return best
+end
+
+local function wait_mount(d)
+    for _ = 1, 40 do
+        if call(d.name, "hasData") then
+            d.mount = call(d.name, "getMountPath")
+            d.label = call(d.name, "getDiskLabel")
+            d.present = true
+            if d.mount then return true end
+        end
+        sleep(0.05)
+    end
+    refresh_drive(d)
+    return d.mount ~= nil
+end
+
+-- Load the floppy at loc into a free drive. Must hold the lock.
+local function load_from(loc, avoid)
+    local d = pick_drive(avoid)
+    if not d then return nil, "all drives busy" end
+    if d.present and not unload(d) then return nil, "could not empty " .. d.name end
+    local moved, err = call(loc.inv, "pushItems", d.name, loc.slot, 1)
+    if moved ~= 1 then
+        return nil, ("could not move floppy from %s slot %d into %s (%s)"):format(loc.inv, loc.slot, d.name,
+            tostring(err or "nothing moved; are the chest and drive on the same wired network?"))
+    end
+    d.home = { inv = loc.inv, slot = loc.slot }
+    d.present = true
+    if not wait_mount(d) then return nil, "floppy did not mount in " .. d.name end
+    d.used = U.epoch()
+    return d
+end
+
+--- Make sure the floppy `label` is in a drive. Returns the drive record (with .mount) or nil, err.
+-- With opts.lock the drive is locked (never unloaded) until Ch.unlock(d).
+function Ch.ensure(label, opts)
+    opts = opts or {}
+    acquire()
+    local ok, d, err = pcall(function()
+        local kind, x = Ch.where(label)
+        if kind ~= "drive" then
+            if kind == nil then Ch.refresh_invs(); kind, x = Ch.where(label) end
+            if kind == "chest" then
+                set_status("loading " .. label)
+                local loc = x
+                local d, e = load_from(loc, opts.avoid)
+                if not d then return nil, e end
+                Ch.loc[label] = nil
+                if d.label ~= label then return nil, "expected " .. label .. " but drive has " .. tostring(d.label) end
+                x = d
+            elseif kind == nil then
+                return nil, "floppy " .. label .. " not found in any chest or drive"
+            end
+        end
+        x.used = U.epoch()
+        if opts.lock then x.locks = x.locks + 1 end
+        return x
+    end)
+    set_status("idle")
+    release()
+    if not ok then return nil, d end
+    return d, err
+end
+
+function Ch.unlock(d)
+    if d and d.locks > 0 then d.locks = d.locks - 1 end
+end
+
+--- Load a blank floppy, label it, and return its drive (locked).
+function Ch.new_disk(label)
+    acquire()
+    local ok, d, err = pcall(function()
+        if #Ch.blanks == 0 then Ch.refresh_invs() end
+        while #Ch.blanks > 0 do
+            local loc = table.remove(Ch.blanks, 1)
+            local d, e = load_from(loc)
+            if not d then return nil, e end
+            local files = fs.list(d.mount)
+            if #files == 0 then
+                call(d.name, "setDiskLabel", label)
+                d.label = label
+                d.locks = d.locks + 1
+                return d
+            end
+            -- Not actually blank; leave it for the scanner.
+            unload(d)
+        end
+        -- Maybe an empty floppy is already sitting in a drive.
+        for _, d in ipairs(Ch.drive_list) do
+            if d.locks == 0 and d.mount and not L.disk_number(d.label) and #fs.list(d.mount) == 0 then
+                call(d.name, "setDiskLabel", label)
+                d.label = label
+                d.locks = d.locks + 1
+                return d
+            end
+        end
+        return nil, "no blank floppies left: put empty floppy disks in a storage chest"
+    end)
+    release()
+    if not ok then return nil, d end
+    return d, err
+end
+
+--- First "jb-NNN" label not used by any indexed, stored or loaded floppy.
+function Ch.next_free_label()
+    local n = 1
+    while L.disks[L.label_for(n)] or Ch.where(L.label_for(n)) do n = n + 1 end
+    return L.label_for(n)
+end
+
+--- Index the floppy currently in drive d, labelling it if needed.
+local function index_drive(d)
+    local songs, disk_no, warnings = L.read_disk(d.mount)
+    for _, w in ipairs(warnings) do U.log("%s: %s", d.mount, w) end
+    local label = d.label
+    if not L.disk_number(label) then
+        if #songs == 0 then return nil end -- blank or foreign disk, leave it alone
+        local want = disk_no and L.label_for(disk_no)
+        if want and (L.disks[want] == nil) and Ch.where(want) == nil then label = want
+        else label = Ch.next_free_label() end
+        call(d.name, "setDiskLabel", label)
+        d.label = label
+        U.log("Labelled floppy in %s as %s", d.name, label)
+    end
+    L.set_disk(label, songs, fs.getFreeSpace(d.mount), fs.getCapacity and fs.getCapacity(d.mount) or nil)
+    return label, #songs
+end
+
+--- Re-index the floppy in drive d (after writing new songs to it).
+function Ch.reindex(d)
+    return index_drive(d)
+end
+
+local function locked(fn, ...)
+    acquire()
+    local res = table.pack(pcall(fn, ...))
+    set_status("idle")
+    release()
+    if not res[1] then U.log("Changer error: %s", tostring(res[2])); return nil, res[2] end
+    return table.unpack(res, 2, res.n)
+end
+
+--- Identify every floppy we don't know yet (new floppies, floppies in drives not indexed).
+-- With full = true, re-read every floppy. The changer lock is taken per floppy so playback can
+-- still load its disks in between.
+function Ch.scan_new(full)
+    local todo = locked(function()
+        Ch.refresh_drives()
+        Ch.refresh_invs()
+        for _, d in ipairs(Ch.drive_list) do
+            if d.mount and (full or not L.disks[d.label or ""]) then
+                set_status("scanning " .. d.name)
+                local label, n = index_drive(d)
+                if label then U.log("Indexed %s: %d songs", label, n) end
+            end
+        end
+        -- Labelled floppies first, so new labels never collide with ones we haven't read yet.
+        local todo = {}
+        for label, loc in pairs(Ch.loc) do
+            if full or not L.disks[label] then
+                todo[#todo + 1] = { inv = loc.inv, slot = loc.slot, label = label }
+            end
+        end
+        table.sort(todo, function(a, b) return a.label < b.label end)
+        for _, u in ipairs(Ch.unknown) do todo[#todo + 1] = u end
+        return todo
+    end) or {}
+
+    local seen = {}
+    for _, d in ipairs(Ch.drive_list) do if d.label then seen[d.label] = true end end
+    for i, loc in ipairs(todo) do
+        locked(function()
+            set_status(("scanning %d/%d"):format(i, #todo))
+            if loc.label and Ch.loc[loc.label] == nil then return end -- moved meanwhile (playback took it)
+            local d, e = load_from(loc)
+            if not d then U.log("Scan: %s", e); return end
+            if loc.label then Ch.loc[loc.label] = nil end
+            local label, n = index_drive(d)
+            if label then
+                seen[label] = true
+                U.log("Indexed %s: %d songs", label, n)
+            elseif loc.nbt then
+                -- Remember it so we don't load it again on every scan.
+                local empty = #fs.list(d.mount) == 0
+                L.nbt[loc.nbt] = empty and "blank" or "foreign"
+                if empty then d.blank = true end
+                U.log("Floppy in %s slot %d is %s", loc.inv, loc.slot, empty and "blank" or "not a song disk")
+            end
+        end)
+    end
+
+    if full then
+        locked(function()
+            Ch.refresh_invs()
+            for label in pairs(L.disks) do
+                if not seen[label] and Ch.where(label) == nil then
+                    U.log("Floppy %s is missing; removing its songs", label)
+                    L.forget_disk(label)
+                end
+            end
+        end)
+    end
+    L.save()
+    U.changed("library")
+end
+
+--- Ask the background worker to do something.
+function Ch.request(job)
+    jobs[#jobs + 1] = job
+    os.queueEvent("jb_changer_job")
+end
+
+function Ch.prefetch(label)
+    if not label then return end
+    if Ch.where(label) == "drive" then return end
+    Ch.request({ kind = "prefetch", label = label })
+end
+
+--- Background worker: prefetches and scans without blocking playback.
+function Ch.task()
+    while true do
+        while #jobs > 0 do
+            local job = table.remove(jobs, 1)
+            if job.kind == "prefetch" then
+                local d, err = Ch.ensure(job.label, { avoid = job.avoid })
+                if not d then U.log("Prefetch %s: %s", job.label, tostring(err)) end
+            elseif job.kind == "scan" then
+                Ch.scan_new(job.full)
+            end
+        end
+        local ev = os.pullEvent()
+        if ev == "disk" or ev == "disk_eject" then
+            if not busy then Ch.refresh_drives(); U.changed("changer") end
+        elseif ev == "peripheral" or ev == "peripheral_detach" then
+            -- handled by main (rediscover)
+        end
+    end
+end
+
+function Ch.locked_drive_count()
+    local n = 0
+    for _, d in ipairs(Ch.drive_list) do if d.locks > 0 then n = n + 1 end end
+    return n
+end
+
+return Ch
+
+end
+__modules["master.net"] = function(...)
+-- Master networking: signed broadcasts to the speakers, speaker discovery and over-the-air updates.
+local U = require("master.util")
+local proto = require("shared.proto")
+
+local N = {}
+N.speakers = {}   -- computer id -> { id, label, build, state, nspk, seen }
+N.gains = {}      -- computer id -> gain multiplier (persisted)
+N.modem_name = nil
+
+local DB = U.DIR .. "/speakers.db"
+local ONLINE_MS = 16000
+
+local ctx, modem, cfg
+local sess = proto.random_id(12)
+local seq = 0
+local guards = {}
+local last_update = {}
+local speaker_source, speaker_build
+N.get_info = function() return {} end
+
+function N.init(config, secret, src, build)
+    cfg = config
+    ctx = proto.derive(secret)
+    speaker_source, speaker_build = src, build
+    N.speaker_build = build
+    N.channel = ctx.channel
+    local saved = U.load_table(DB)
+    if saved then N.gains = saved.gains or {}; N.speakers = saved.speakers or {} end
+    for _, s in pairs(N.speakers) do s.seen = 0 end
+    N.find_modem()
+end
+
+function N.find_modem()
+    modem, N.modem_name = nil, nil
+    local names = cfg.modem and { cfg.modem } or peripheral.getNames()
+    for _, name in ipairs(names) do
+        if peripheral.hasType(name, "modem") then
+            local m = peripheral.wrap(name)
+            if m.isWireless() then modem, N.modem_name = m, name; break end
+        end
+    end
+    if modem then modem.open(ctx.channel) else U.log("No ender/wireless modem found!") end
+end
+
+local function save()
+    local sp = {}
+    for id, s in pairs(N.speakers) do sp[id] = { id = s.id, label = s.label, build = s.build } end
+    U.save_table(DB, { gains = N.gains, speakers = sp })
+end
+
+local function send(fields, payload)
+    if not modem then return end
+    seq = seq + 1
+    table.insert(fields, 2, sess)
+    table.insert(fields, 3, seq)
+    table.insert(fields, 4, U.epoch())
+    modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx, fields, payload))
+end
+
+function N.audio(stream, idx, play_at, vol, data)
+    send({ proto.AUDIO, stream, idx, play_at, math.floor(vol * 100 + 0.5) }, data)
+end
+
+function N.stop(stream)
+    send({ proto.STOP, stream or 0 }, "")
+end
+
+function N.info()
+    local info = N.get_info()
+    info.gains = N.gains
+    send({ proto.INFO, speaker_build }, textutils.serialize(info, { compact = true }))
+end
+
+--- Push the current speaker program to one speaker (id) or all ("*").
+-- The program is sent WITHOUT the secret; each speaker re-inserts its own.
+function N.update(target)
+    send({ proto.UPDATE, target or "*", speaker_build }, speaker_source)
+    U.log("Sent speaker update (build %s) to %s", speaker_build, tostring(target or "all"))
+end
+
+function N.online(s)
+    return s.seen and U.epoch() - s.seen < ONLINE_MS
+end
+
+function N.online_count()
+    local n = 0
+    for _, s in pairs(N.speakers) do if N.online(s) then n = n + 1 end end
+    return n
+end
+
+function N.set_gain(id, g)
+    g = U.clamp(math.floor(g * 10 + 0.5) / 10, 0, 2)
+    N.gains[id] = (g ~= 1) and g or nil
+    save()
+    N.info()
+    U.changed("speakers")
+end
+
+function N.forget(id)
+    N.speakers[id] = nil
+    N.gains[id] = nil
+    save()
+    U.changed("speakers")
+end
+
+local function on_hello(msg, f)
+    local id = tonumber(f[5])
+    if not id then return end
+    local g = guards[id]
+    if not g then g = proto.new_guard(); guards[id] = g end
+    if not proto.fresh(g, f, U.epoch()) then return end
+    if not proto.verify(ctx, msg) then return end
+    proto.commit(g, f)
+    local s = N.speakers[id]
+    local is_new = s == nil
+    if not s then s = { id = id }; N.speakers[id] = s end
+    local was_online = N.online(s)
+    s.label = msg[3]:sub(1, 32)
+    s.build, s.state, s.nspk = f[6], f[7], tonumber(f[8]) or 0
+    s.seen = U.epoch()
+    if is_new then U.log("New speaker #%d (%s)", id, s.label); save() end
+    if not was_online then
+        -- Just came online: tell it what's playing right away so it can join the stream.
+        N.info()
+    end
+    if cfg.auto_update_speakers and s.build ~= speaker_build then
+        if not last_update[id] or U.epoch() - last_update[id] > 60000 then
+            last_update[id] = U.epoch()
+            N.update(id)
+        end
+    end
+    U.changed("speakers")
+end
+
+function N.task()
+    local beacon = os.startTimer(1)
+    while true do
+        local ev, a, b, c, d = os.pullEvent()
+        if ev == "modem_message" and b == ctx.channel then
+            local f = proto.parse(d)
+            if f and f[1] == proto.HELLO then on_hello(d, f) end
+        elseif ev == "timer" and a == beacon then
+            N.info()
+            beacon = os.startTimer(5)
+            U.changed("speakers")
+        elseif ev == "peripheral" or ev == "peripheral_detach" then
+            if not modem or not peripheral.isPresent(N.modem_name or "") then N.find_modem() end
+        end
+    end
+end
+
+return N
+
+end
+__modules["master.player"] = function(...)
+-- Playback engine: queue, transport controls and the timed audio stream.
+--
+-- Audio is read from the floppy in 1-second chunks and broadcast ahead of time. Every chunk carries the
+-- wall-clock time (os.epoch "utc") at which it must start playing, so every speaker, including ones
+-- that join late, plays the same sample at the same moment. Songs are chained gaplessly: the next song's
+-- first chunk is scheduled for the exact millisecond the previous one ends.
+local U = require("master.util")
+local L = require("master.library")
+local Ch = require("master.changer")
+local N = require("master.net")
+local proto = require("shared.proto")
+
+local P = {}
+P.queue = {}            -- { {id=song_id, auto=bool}, ... }
+P.history = {}          -- song ids, most recent last
+P.state = "stopped"     -- stopped | loading | playing | paused
+P.current = nil         -- song record that is audible now (or paused)
+P.paused_pos = 0        -- ms, when paused
+P.volume = 3
+P.shuffle = false
+P.repeat_mode = "off"   -- off | all | one
+P.autoplay = true
+P.error = nil
+
+local STATE_PATH = U.DIR .. "/state.db"
+local BPMS = proto.RATE / 1000   -- bytes per millisecond (6)
+
+local cfg
+local cmds = {}
+local segs = {}         -- active streams, oldest first: { song, stream, drive, handle, base_off, t0, off, done, end_at }
+local stream_counter = math.floor(os.epoch("utc") / 1000) % 100000
+
+local function wake() os.queueEvent("jb_player") end
+local function changed() U.changed("player") end
+
+function P.save()
+    local q = {}
+    for i, e in ipairs(P.queue) do q[i] = { id = e.id, auto = e.auto } end
+    U.save_table(STATE_PATH, {
+        queue = q, history = P.history, volume = P.volume, shuffle = P.shuffle, repeat_mode = P.repeat_mode,
+        autoplay = P.autoplay, current = P.current and P.current.id,
+        pos = P.position(), was_playing = P.state == "playing" or P.state == "loading",
+    })
+end
+
+function P.init(config)
+    cfg = config
+    P.volume = cfg.volume
+    P.autoplay = cfg.autoplay
+    local st = U.load_table(STATE_PATH)
+    if st then
+        for _, e in ipairs(st.queue or {}) do
+            if L.by_id[e.id] then P.queue[#P.queue + 1] = e end
+        end
+        P.history = st.history or {}
+        P.volume = st.volume or P.volume
+        P.shuffle = st.shuffle or false
+        P.repeat_mode = st.repeat_mode or "off"
+        if st.autoplay ~= nil then P.autoplay = st.autoplay end
+        if st.current and L.by_id[st.current] then
+            P.current = L.by_id[st.current]
+            P.paused_pos = st.pos or 0
+            P.state = "paused"
+            if st.was_playing then P.cmd("resume") end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Position / info
+---------------------------------------------------------------------------
+function P.duration(song)
+    song = song or P.current
+    return song and L.duration_ms(song) or 0
+end
+
+local function current_seg()
+    local now = U.epoch()
+    for _, s in ipairs(segs) do
+        if now < s.end_at or not s.done then return s end
+    end
+    return segs[#segs]
+end
+
+function P.position()
+    if P.state == "paused" or P.state == "stopped" then return P.paused_pos end
+    local s = current_seg()
+    if not s then return P.paused_pos end
+    local pos = s.base_off / BPMS + (U.epoch() - s.t0)
+    return U.clamp(pos, 0, P.duration(s.song))
+end
+
+function P.up_next()
+    if #segs >= 2 then return segs[#segs].song end
+    if P.repeat_mode == "one" and P.current then return P.current end
+    local e = P.queue[1]
+    return e and L.by_id[e.id]
+end
+
+N.get_info = function()
+    local s = P.current
+    return {
+        title = s and s.title or nil, artist = s and s.artist or nil,
+        state = P.state, pos = P.position(), dur = P.duration(),
+    }
+end
+
+---------------------------------------------------------------------------
+-- Stream handling
+---------------------------------------------------------------------------
+local function close_seg(s)
+    if s.handle then pcall(s.handle.close); s.handle = nil end
+    if s.drive then Ch.unlock(s.drive); s.drive = nil end
+end
+
+local function drop_all()
+    for i, s in ipairs(segs) do
+        close_seg(s)
+        -- An upcoming song that was taken from the queue but never became audible goes back to the front.
+        if i > 1 and s.from_queue and U.epoch() < s.t0 then table.insert(P.queue, 1, { id = s.song.id }) end
+    end
+    segs = {}
+    N.stop()
+end
+
+-- Open a song and create a stream for it starting at byte `off`, audible at time t0.
+local function open_seg(song, off, t0)
+    if #segs == 0 then P.state = "loading"; changed() end
+    local d, err = Ch.ensure(song.disk, { lock = true })
+    if not d then return nil, err end
+    local path = fs.combine(d.mount, song.file)
+    local h = fs.open(path, "rb")
+    if not h then Ch.unlock(d); return nil, "missing file " .. path end
+    off = math.max(0, math.floor(off))
+    if off > 0 then h.seek("set", off) end
+    stream_counter = stream_counter + 1
+    -- The drive took time to load: never schedule in the past.
+    t0 = math.max(t0, U.epoch() + cfg.start_delay_ms)
+    local s = { song = song, stream = stream_counter, drive = d, handle = h,
+        base_off = off, off = off, t0 = t0, idx = 0, done = false, end_at = t0 }
+    segs[#segs + 1] = s
+    return s
+end
+
+-- Choose and pop the song that follows. Returns song, from_queue.
+local function take_next()
+    if P.repeat_mode == "one" and P.current then return P.current, false end
+    while #P.queue > 0 do
+        local e = table.remove(P.queue, 1)
+        local song = L.by_id[e.id]
+        if song then
+            if P.repeat_mode == "all" then P.queue[#P.queue + 1] = { id = e.id } end
+            return song, true
+        end
+    end
+    if P.autoplay then return L.random(), false end
+    return nil
+end
+
+-- Make sure the queue shows what autoplay will pick next, and preload its floppy.
+local function plan_ahead()
+    if P.autoplay and #P.queue == 0 and P.repeat_mode ~= "one" then
+        local r = L.random()
+        if r then P.queue[1] = { id = r.id, auto = true } end
+    end
+    local nxt = P.up_next()
+    if nxt then Ch.prefetch(nxt.disk) end
+end
+
+local function start_song(song, off, t0, from_queue)
+    if P.current and P.current ~= song and (#P.history == 0 or P.history[#P.history] ~= P.current.id) then
+        P.history[#P.history + 1] = P.current.id
+        if #P.history > 100 then table.remove(P.history, 1) end
+    end
+    local s, err = open_seg(song, off or 0, t0 or (U.epoch() + cfg.start_delay_ms))
+    if not s then
+        U.log("Can't play %s: %s", song.title, tostring(err))
+        P.error = song.title .. ": " .. tostring(err)
+        P.state = "stopped"
+        P.paused_pos = 0
+        changed()
+        return false
+    end
+    s.from_queue = from_queue
+    P.error = nil
+    P.current = song
+    P.state = "playing"
+    plan_ahead()
+    P.save()
+    changed()
+    return true
+end
+
+-- Send audio that is due; chain the next song when the current file runs out.
+local function pump()
+    local now = U.epoch()
+    local s = segs[#segs]
+    if s and not s.done then
+        while s.end_at - now <= cfg.lead_ms do
+            local data = s.handle.read(proto.CHUNK)
+            if not data or #data == 0 then
+                s.done = true
+                close_seg(s)
+                break
+            end
+            local play_at = s.t0 + (s.off - s.base_off) / BPMS
+            N.audio(s.stream, s.idx, math.floor(play_at), P.volume, data)
+            s.idx = s.idx + 1
+            s.off = s.off + #data
+            s.end_at = s.t0 + (s.off - s.base_off) / BPMS
+        end
+    end
+
+    -- Retire streams that have finished playing; the next one becomes "current".
+    while #segs > 1 and segs[1].done and segs[1].end_at <= now do
+        table.remove(segs, 1)
+        local cur = segs[1]
+        if P.current and P.current ~= cur.song then
+            P.history[#P.history + 1] = P.current.id
+            if #P.history > 100 then table.remove(P.history, 1) end
+        end
+        P.current = cur.song
+        plan_ahead()
+        P.save()
+        changed()
+    end
+
+    s = segs[#segs]
+    if s and s.done and #segs == 1 then
+        -- Current file fully sent: line up the next one, starting exactly when this one ends.
+        if s.end_at - now <= cfg.lead_ms then
+            local song, from_queue = take_next()
+            if song then
+                local nseg, err = open_seg(song, 0, s.end_at)
+                P.state = "playing"
+                if nseg then
+                    nseg.from_queue = from_queue
+                    changed()
+                else
+                    U.log("Can't play %s: %s", song.title, tostring(err))
+                end
+            elseif now >= s.end_at then
+                segs = {}
+                P.state = "stopped"
+                P.paused_pos = 0
+                P.current = nil
+                P.save()
+                changed()
+            end
+        end
+    end
+end
+
+local function next_wake()
+    if P.state ~= "playing" then return nil end
+    local s = segs[#segs]
+    if not s then return nil end
+    local t = s.end_at - cfg.lead_ms
+    if segs[1] ~= s then t = math.min(t, segs[1].end_at) end
+    if s.done then t = math.min(t, s.end_at) end
+    return t
+end
+
+---------------------------------------------------------------------------
+-- Commands (run on the player task so they never interleave with streaming)
+---------------------------------------------------------------------------
+local handlers = {}
+
+function handlers.play(song, from_queue)
+    drop_all()
+    start_song(song, 0, nil, from_queue)
+end
+
+function handlers.play_queue_index(i)
+    local e = table.remove(P.queue, i)
+    if e and L.by_id[e.id] then handlers.play(L.by_id[e.id], true) end
+end
+
+function handlers.pause()
+    if P.state ~= "playing" and P.state ~= "loading" then return end
+    P.paused_pos = P.position()
+    drop_all()
+    P.state = "paused"
+    P.save()
+end
+
+function handlers.resume()
+    if P.state == "playing" then return end
+    if not P.current then
+        local song, fq = take_next()
+        if song then start_song(song, 0, nil, fq) end
+        return
+    end
+    drop_all()
+    start_song(P.current, P.paused_pos * BPMS)
+end
+
+function handlers.toggle()
+    if P.state == "playing" or P.state == "loading" then handlers.pause() else handlers.resume() end
+end
+
+function handlers.seek(ms)
+    if not P.current then return end
+    ms = U.clamp(ms, 0, math.max(0, P.duration() - 500))
+    if P.state == "paused" or P.state == "stopped" then
+        P.paused_pos = ms
+        P.state = "paused"
+        return
+    end
+    drop_all()
+    -- Keep the current song out of history (it is still current).
+    local cur = P.current
+    P.current = nil
+    start_song(cur, ms * BPMS)
+end
+
+function handlers.skip(delta) handlers.seek(P.position() + delta) end
+
+function handlers.next()
+    local upcoming = #segs >= 2 and segs[#segs] or nil
+    local song, fq
+    if upcoming then song, fq = upcoming.song, upcoming.from_queue
+        upcoming.from_queue = false
+    else song, fq = take_next() end
+    drop_all()
+    if song then start_song(song, 0, nil, fq)
+    else P.state = "stopped"; P.current = nil; P.paused_pos = 0 end
+end
+
+function handlers.prev()
+    if P.position() > 4000 or #P.history == 0 then return handlers.seek(0) end
+    local id = table.remove(P.history)
+    local song = L.by_id[id]
+    if not song then return end
+    if P.current then table.insert(P.queue, 1, { id = P.current.id }) end
+    drop_all()
+    P.current = nil
+    start_song(song, 0)
+end
+
+function handlers.stop()
+    drop_all()
+    P.state = "stopped"
+    P.paused_pos = 0
+    P.current = nil
+    P.save()
+end
+
+function handlers.resync()
+    if P.state == "playing" then handlers.seek(P.position()) end
+end
+
+function P.cmd(name, ...)
+    cmds[#cmds + 1] = { name, table.pack(...) }
+    wake()
+end
+
+---------------------------------------------------------------------------
+-- Queue editing (instant; safe to call from the UI)
+---------------------------------------------------------------------------
+function P.enqueue(song, front)
+    local e = { id = song.id }
+    -- Replace a placeholder autoplay pick.
+    if P.queue[1] and P.queue[1].auto then table.remove(P.queue, 1) end
+    if front then
+        table.insert(P.queue, 1, e)
+    elseif P.shuffle and #P.queue > 0 then
+        table.insert(P.queue, math.random(1, #P.queue + 1), e)
+    else
+        P.queue[#P.queue + 1] = e
+    end
+    if P.state == "stopped" then P.cmd("resume") end
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.remove(i)
+    table.remove(P.queue, i)
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.move(i, to)
+    local e = table.remove(P.queue, i)
+    if not e then return end
+    table.insert(P.queue, U.clamp(to, 1, #P.queue + 1), e)
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.clear_queue()
+    P.queue = {}
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.shuffle_queue()
+    U.shuffle(P.queue)
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.set_volume(v)
+    P.volume = U.clamp(math.floor(v * 10 + 0.5) / 10, 0, 3)
+    P.save()
+    changed()
+end
+
+function P.toggle_shuffle()
+    P.shuffle = not P.shuffle
+    if P.shuffle then U.shuffle(P.queue) end
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+function P.cycle_repeat()
+    P.repeat_mode = ({ off = "all", all = "one", one = "off" })[P.repeat_mode]
+    P.save()
+    changed()
+end
+
+function P.toggle_autoplay()
+    P.autoplay = not P.autoplay
+    if not P.autoplay and P.queue[1] and P.queue[1].auto then table.remove(P.queue, 1) end
+    plan_ahead()
+    P.save()
+    changed()
+end
+
+---------------------------------------------------------------------------
+-- Task
+---------------------------------------------------------------------------
+function P.task()
+    local timer
+    local last_save = U.epoch()
+    while true do
+        while #cmds > 0 do
+            local c = table.remove(cmds, 1)
+            local ok, err = pcall(handlers[c[1]], table.unpack(c[2], 1, c[2].n))
+            if not ok then U.log("Player error (%s): %s", c[1], tostring(err)) end
+            changed()
+        end
+        if P.state == "playing" then
+            local ok, err = pcall(pump)
+            if not ok then U.log("Stream error: %s", tostring(err)); handlers.stop(); changed() end
+        end
+        if U.epoch() - last_save > 10000 and P.state == "playing" then P.save(); last_save = U.epoch() end
+        local at = next_wake()
+        if at then timer = os.startTimer(math.max(0.05, (at - U.epoch()) / 1000)) else timer = nil end
+        while true do
+            local ev, id = os.pullEvent()
+            if ev == "jb_player" or (ev == "timer" and id == timer) then break end
+        end
+    end
+end
+
+return P
+
+end
+__modules["master.ingest"] = function(...)
+-- Drag-and-drop ingest: drop .dfpwm files (and their manifest-NN.json) onto the master computer's
+-- screen and they are written to the right floppy (loading a blank one if needed) and indexed.
+-- Dropping a new jukebox.lua updates the master itself.
+local U = require("master.util")
+local L = require("master.library")
+local Ch = require("master.changer")
+
+local I = {}
+I.busy = false
+I.last = nil   -- summary of the last import, shown in the UI
+
+local function size_of(h)
+    local ok, size = pcall(h.seek, "end")
+    pcall(h.seek, "set", 0)
+    return ok and size or 0
+end
+
+local function read_all(h)
+    local parts = {}
+    while true do
+        local chunk = h.read(65536)
+        if not chunk or #chunk == 0 then break end
+        parts[#parts + 1] = chunk
+    end
+    return table.concat(parts)
+end
+
+local function copy_to(h, path)
+    pcall(h.seek, "set", 0)
+    local out = fs.open(path, "wb")
+    if not out then return false end
+    while true do
+        local chunk = h.read(65536)
+        if not chunk or #chunk == 0 then break end
+        out.write(chunk)
+    end
+    out.close()
+    return true
+end
+
+-- Pick a disk for files that don't say which disk they belong to.
+local function auto_label(bytes)
+    local best
+    for label, info in pairs(L.disks) do
+        if info.free and info.free > bytes + 300000 and Ch.where(label) then
+            if not best or info.free < L.disks[best].free then best = label end
+        end
+    end
+    return best or Ch.next_free_label()
+end
+
+function I.handle(transfer)
+    if I.busy then
+        U.log("Still importing the previous drop; drop again when it finishes")
+        return
+    end
+    I.busy = true
+    U.changed("ingest")
+    local ok, err = pcall(function()
+        local files = transfer.getFiles()
+        local audio, manifests, records, self_update = {}, {}, {}, nil
+
+        for _, h in ipairs(files) do
+            local name = h.getName():match("[^/\\]+$") or h.getName()
+            local lname = name:lower()
+            if lname:match("%.dfpwm$") then
+                audio[#audio + 1] = { name = name, h = h, size = size_of(h) }
+            elseif lname:match("%.json$") then
+                local data = read_all(h)
+                manifests[#manifests + 1] = { name = name, data = data }
+                local okj, recs = pcall(textutils.unserializeJSON, data)
+                if okj and type(recs) == "table" then
+                    for _, r in ipairs(recs.songs or recs) do
+                        if type(r) == "table" and r.file then records[r.file] = r end
+                    end
+                else
+                    U.log("Ignoring unreadable manifest %s", name)
+                end
+            elseif lname == "jukebox.lua" or lname == "startup.lua" then
+                self_update = read_all(h)
+            else
+                U.log("Ignoring %s (not .dfpwm/.json)", name)
+            end
+        end
+
+        if self_update then
+            local fn, e = load(self_update, "=jukebox", "t", {})
+            if not fn then
+                U.log("New jukebox.lua does not compile: %s", tostring(e))
+            else
+                U.write_file("/startup.lua", self_update)
+                U.log("Master updated; rebooting in 2 seconds")
+                I.last = "Master updated, rebooting"
+                U.changed("ingest")
+                sleep(2)
+                os.reboot()
+            end
+        end
+
+        if #audio == 0 then
+            if #manifests > 0 then U.log("Dropped manifests but no .dfpwm files") end
+            return
+        end
+
+        -- Group audio by target floppy.
+        local groups, order = {}, {}
+        local unassigned, unassigned_bytes = {}, 0
+        for _, a in ipairs(audio) do
+            local r = records[a.name]
+            local disk = r and tonumber(r.disk)
+            if disk then
+                local label = L.label_for(disk)
+                if not groups[label] then groups[label] = { files = {}, bytes = 0 }; order[#order + 1] = label end
+                table.insert(groups[label].files, a)
+                groups[label].bytes = groups[label].bytes + a.size
+            else
+                unassigned[#unassigned + 1] = a
+                unassigned_bytes = unassigned_bytes + a.size
+            end
+        end
+        if #unassigned > 0 then
+            local label = auto_label(unassigned_bytes)
+            if not groups[label] then groups[label] = { files = {}, bytes = 0 }; order[#order + 1] = label end
+            for _, a in ipairs(unassigned) do table.insert(groups[label].files, a) end
+            groups[label].bytes = groups[label].bytes + unassigned_bytes
+        end
+
+        local added, failed = 0, 0
+        for _, label in ipairs(order) do
+            local g = groups[label]
+            I.last = ("Importing %d songs to %s..."):format(#g.files, label)
+            U.changed("ingest")
+            local d, e
+            if L.disks[label] or Ch.where(label) then
+                d, e = Ch.ensure(label, { lock = true })
+            else
+                d, e = Ch.new_disk(label)
+                if d then U.log("Started new floppy %s in %s", label, d.name) end
+            end
+            if not d then
+                U.log("Import to %s failed: %s", label, tostring(e))
+                failed = failed + #g.files
+            else
+                local ok2, e2 = pcall(function()
+                    local free = fs.getFreeSpace(d.mount)
+                    if free < g.bytes + 4096 then
+                        error(("%s has %d KB free but these files need %d KB"):format(label,
+                            math.floor(free / 1024), math.floor(g.bytes / 1024)))
+                    end
+                    for _, a in ipairs(g.files) do
+                        if copy_to(a.h, fs.combine(d.mount, a.name)) then added = added + 1
+                        else failed = failed + 1; U.log("Could not write %s", a.name) end
+                    end
+                    for _, m in ipairs(manifests) do
+                        local mp = fs.combine(d.mount, m.name)
+                        if m.name:lower() == "songs.json" and fs.exists(mp) then
+                            -- Don't clobber a cumulative manifest; keep this batch beside it.
+                            mp = fs.combine(d.mount, ("manifest-%d.json"):format(U.epoch() % 1000000))
+                        end
+                        U.write_file(mp, m.data)
+                    end
+                    Ch.reindex(d)
+                end)
+                Ch.unlock(d)
+                if not ok2 then
+                    U.log("Import to %s failed: %s", label, tostring(e2))
+                    failed = failed + #g.files
+                end
+            end
+        end
+        I.last = ("Imported %d songs%s"):format(added, failed > 0 and (", " .. failed .. " failed (see log)") or "")
+        U.log(I.last)
+    end)
+    for _, h in ipairs((pcall(transfer.getFiles) and transfer.getFiles()) or {}) do pcall(h.close) end
+    I.busy = false
+    if not ok then
+        I.last = "Import failed: " .. tostring(err)
+        U.log(I.last)
+    end
+    U.changed("ingest")
+end
+
+function I.task()
+    while true do
+        local _, transfer = os.pullEvent("file_transfer")
+        I.handle(transfer)
+    end
+end
+
+return I
+
+end
+__modules["master.installer"] = function(...)
+-- Speaker installer floppy. Put the floppy in a disk drive next to a new speaker computer and turn it
+-- on: the computer installs the speaker program (with the key baked in) and starts playing.
+local U = require("master.util")
+local L = require("master.library")
+local Ch = require("master.changer")
+
+local Inst = {}
+
+local LOADER = [=[
+-- Jukebox speaker installer (runs from the floppy at boot).
+local dir = fs.getDir(shell.getRunningProgram())
+if fs.exists("/jukebox/secret") then
+    -- This is the master (its disk drives are on the network): never install a speaker here.
+    if fs.exists("/startup.lua") then shell.run("/startup.lua") end
+    return
+end
+local h = fs.open(fs.combine(dir, "jukebox-speaker.lua"), "rb")
+local code = h.readAll()
+h.close()
+local cur
+if fs.exists("/startup.lua") then
+    local c = fs.open("/startup.lua", "rb"); cur = c.readAll(); c.close()
+end
+if cur ~= code then
+    local o = fs.open("/startup.lua", "wb"); o.write(code); o.close()
+    print("Jukebox speaker installed.")
+end
+if not os.getComputerLabel() then os.setComputerLabel("speaker-" .. os.getComputerID()) end
+print("You can take the floppy out now.")
+sleep(1)
+shell.run("/startup.lua")
+]=]
+
+function Inst.speaker_with_secret(template, secret)
+    local token = '"@' .. '@SECRET@' .. '@"'
+    local at = template:find(token, 1, true)
+    if not at then return template end
+    return template:sub(1, at - 1) .. '"' .. secret .. '"' .. template:sub(at + #token)
+end
+
+--- Write an installer to a floppy. Uses a non-song floppy already in a drive, or a blank one from
+-- the storage chests. Returns ok, message.
+function Inst.make(template, secret)
+    local target
+    for _, d in ipairs(Ch.drive_list) do
+        if d.mount and d.locks == 0 and not L.disk_number(d.label) then target = d; break end
+    end
+    local locked = false
+    if not target then
+        local d, err = Ch.new_disk("jukebox-installer")
+        if not d then return false, "Put an empty floppy in a disk drive or chest first (" .. tostring(err) .. ")" end
+        target, locked = d, true
+    end
+    local ok, err = pcall(function()
+        U.write_file(fs.combine(target.mount, "jukebox-speaker.lua"), Inst.speaker_with_secret(template, secret))
+        U.write_file(fs.combine(target.mount, "startup.lua"), LOADER)
+        peripheral.call(target.name, "setDiskLabel", "jukebox-installer")
+        target.label = "jukebox-installer"
+    end)
+    if locked then Ch.unlock(target) end
+    if not ok then return false, "Installer failed: " .. tostring(err) end
+    U.log("Installer floppy written in %s", target.name)
+    return true, "Installer floppy ready in " .. target.name .. ". KEEP IT PRIVATE: it contains the key."
+end
+
+return Inst
+
+end
+__modules["master.console"] = function(...)
+-- The master computer's own screen: status, log, admin keys, and the drop target for new songs.
+local U = require("master.util")
+local L = require("master.library")
+local P = require("master.player")
+local N = require("master.net")
+local Ch = require("master.changer")
+local I = require("master.ingest")
+local K = require("master.keys")
+
+local Con = {}
+Con.actions = {}
+local show_key_until = 0
+local secret
+
+function Con.init(s) secret = s end
+
+local function line(y, text, fg, bg)
+    local w = term.getSize()
+    term.setCursorPos(1, y)
+    term.setBackgroundColor(bg or colors.black)
+    term.setTextColor(fg or colors.white)
+    term.write(U.fit(text, w))
+end
+
+function Con.draw()
+    local w, h = term.getSize()
+    line(1, " Jukebox master  #" .. os.getComputerID() .. "   build " .. tostring(N.speaker_build), colors.black, colors.cyan)
+    local keytext = U.epoch() < show_key_until and K.pretty(secret) or "(press K to show)"
+    line(2, " Key: " .. keytext, colors.yellow)
+    line(3, (" Channel %d   modem %s   monitor %s"):format(N.channel or 0, N.modem_name or "NONE",
+        Con.monitor_name or "none"), colors.lightGray)
+    local nd = 0
+    for _ in pairs(L.disks) do nd = nd + 1 end
+    line(4, (" %d songs / %d floppies   drives %d   chests %d   changer: %s"):format(#L.songs, nd,
+        #Ch.drive_list, #Ch.invs, Ch.status), colors.lightGray)
+    line(5, (" Speakers online: %d   Now: %s [%s]"):format(N.online_count(),
+        P.current and P.current.title or "-", P.state), colors.lightGray)
+    line(6, " Drop .dfpwm + manifest .json files here to add songs.", colors.lime)
+    line(7, " [S]can new  [F]ull scan  [I]nstaller disk  [U]pdate speakers  [K]ey", colors.white, colors.gray)
+    local log_top = 8
+    local n = h - log_top + 1
+    local start = math.max(1, #U.logs - n + 1)
+    for i = 0, n - 1 do
+        local l = U.logs[start + i]
+        line(log_top + i, l and (" " .. l) or "", colors.white)
+    end
+    if I.busy then line(h, " " .. (I.last or "Importing..."), colors.black, colors.yellow) end
+end
+
+function Con.task()
+    Con.draw()
+    local tick = os.startTimer(1)
+    while true do
+        local ev, a = os.pullEvent()
+        if ev == "char" then
+            local c = a:lower()
+            if c == "k" then show_key_until = U.epoch() + 20000
+            elseif c == "s" then Con.actions.rescan(false)
+            elseif c == "f" then Con.actions.rescan(true)
+            elseif c == "i" then local _, msg = Con.actions.installer(); U.log(msg)
+            elseif c == "u" then N.update("*")
+            end
+            Con.draw()
+        elseif ev == "jb_log" or ev == "jb_changed" then
+            Con.draw()
+        elseif ev == "timer" and a == tick then
+            Con.draw()
+            tick = os.startTimer(1)
+        elseif ev == "term_resize" then
+            Con.draw()
+        end
+    end
+end
+
+return Con
+
+end
+__modules["master.ui.canvas"] = function(...)
+-- Minimal double-buffered canvas with touch regions. Only rows that changed since the last frame are
+-- sent to the monitor, which keeps network traffic and flicker down on big monitors.
+local Canvas = {}
+Canvas.__index = Canvas
+
+local HEX = {}
+for i = 0, 15 do HEX[2 ^ i] = ("0123456789abcdef"):sub(i + 1, i + 1) end
+
+function Canvas.new(target)
+    local self = setmetatable({ target = target, last = {} }, Canvas)
+    self:resize()
+    return self
+end
+
+function Canvas:resize()
+    self.w, self.h = self.target.getSize()
+    self.last = {}
+    self:clear()
+end
+
+function Canvas:clear(bg)
+    local b = HEX[bg or colors.black]
+    self.ch, self.fg, self.bg = {}, {}, {}
+    for y = 1, self.h do
+        local c, f, g = {}, {}, {}
+        for x = 1, self.w do c[x] = " "; f[x] = "0"; g[x] = b end
+        self.ch[y], self.fg[y], self.bg[y] = c, f, g
+    end
+    self.regions = {}
+end
+
+function Canvas:fill(x, y, w, h, bg)
+    local b = HEX[bg]
+    for yy = math.max(1, y), math.min(self.h, y + h - 1) do
+        local c, g = self.ch[yy], self.bg[yy]
+        for xx = math.max(1, x), math.min(self.w, x + w - 1) do c[xx] = " "; g[xx] = b end
+    end
+end
+
+--- Draw text; bg = nil keeps the existing background.
+function Canvas:text(x, y, s, fg, bg)
+    if y < 1 or y > self.h then return end
+    s = tostring(s)
+    local c, f, g = self.ch[y], self.fg[y], self.bg[y]
+    local fh, bh = HEX[fg or colors.white], bg and HEX[bg]
+    for i = 1, #s do
+        local xx = x + i - 1
+        if xx >= 1 and xx <= self.w then
+            c[xx] = s:sub(i, i)
+            f[xx] = fh
+            if bh then g[xx] = bh end
+        end
+    end
+end
+
+function Canvas:center(x, y, w, s, fg, bg)
+    s = tostring(s)
+    if #s > w then s = s:sub(1, w) end
+    self:text(x + math.floor((w - #s) / 2), y, s, fg, bg)
+end
+
+--- Register a touch region (later registrations win).
+function Canvas:region(x, y, w, h, fn)
+    self.regions[#self.regions + 1] = { x, y, x + w - 1, y + h - 1, fn }
+end
+
+--- A filled button with a centred label.
+function Canvas:button(x, y, w, h, label, fg, bg, fn)
+    self:fill(x, y, w, h, bg)
+    self:center(x, y + math.floor((h - 1) / 2), w, label, fg, bg)
+    if fn then self:region(x, y, w, h, fn) end
+end
+
+function Canvas:hit(x, y)
+    for i = #self.regions, 1, -1 do
+        local r = self.regions[i]
+        if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return r[5], x - r[1] + 1, y - r[2] + 1 end
+    end
+end
+
+function Canvas:flush()
+    local t = self.target
+    for y = 1, self.h do
+        local a, b, c = table.concat(self.ch[y]), table.concat(self.fg[y]), table.concat(self.bg[y])
+        local key = a .. b .. c
+        if self.last[y] ~= key then
+            t.setCursorPos(1, y)
+            t.blit(a, b, c)
+            self.last[y] = key
+        end
+    end
+end
+
+return Canvas
+
+end
+__modules["master.ui.app"] = function(...)
+-- Touch UI for the master's advanced monitor (also works on the computer's own screen with a mouse).
+local U = require("master.util")
+local L = require("master.library")
+local P = require("master.player")
+local N = require("master.net")
+local Ch = require("master.changer")
+local I = require("master.ingest")
+local Canvas = require("master.ui.canvas")
+
+local A = {}
+A.tab = "library"
+A.sort = "title"
+A.query = ""
+A.scroll = { library = 1, queue = 1, search = 1, speakers = 1 }
+A.popup = nil
+A.toast, A.toast_until = nil, 0
+A.actions = {}      -- callbacks provided by main: rescan(full), installer()
+
+local cv, target, target_name, cfg
+local C = colors
+local THEME = {
+    bg = C.black, panel = C.gray, bar = C.gray, text = C.white, dim = C.lightGray,
+    accent = C.cyan, accent2 = C.lightBlue, good = C.lime, bad = C.red, warn = C.orange,
+    row = C.black, row_alt = C.brown, sel = C.blue, button = C.gray, button_hot = C.cyan,
+}
+
+local function apply_palette(t)
+    if not t.setPaletteColour then return end
+    t.setPaletteColour(C.black, 0x0f1419)
+    t.setPaletteColour(C.gray, 0x253040)
+    t.setPaletteColour(C.brown, 0x161d26) -- used as alternate row stripe
+    t.setPaletteColour(C.lightGray, 0x8b98a9)
+    t.setPaletteColour(C.cyan, 0x2fb8c8)
+    t.setPaletteColour(C.lightBlue, 0x7fd3ff)
+    t.setPaletteColour(C.blue, 0x1f5f8b)
+    t.setPaletteColour(C.lime, 0x6ee07a)
+end
+
+function A.init(config, tgt, name)
+    cfg, target, target_name = config, tgt, name
+    if target.setTextScale then target.setTextScale(cfg.text_scale or 1) end
+    apply_palette(target)
+    target.setBackgroundColor(C.black)
+    target.clear()
+    cv = Canvas.new(target)
+end
+
+function A.notify(msg, secs)
+    A.toast, A.toast_until = msg, U.epoch() + (secs or 3) * 1000
+end
+
+---------------------------------------------------------------------------
+-- Layout helpers
+---------------------------------------------------------------------------
+local function layout()
+    local w, h = cv.w, cv.h
+    local compact = h < 30
+    local panel_h = compact and 4 or 8
+    return {
+        w = w, h = h, compact = compact,
+        top = 3, bottom = h - panel_h, panel = h - panel_h + 1,
+        row_h = compact and 1 or 2, btn_h = compact and 1 or 3,
+    }
+end
+
+local function song_line(s, width)
+    local dur = U.fmt_time(L.duration_ms(s))
+    local aw = math.floor(width * 0.35)
+    local tw = width - aw - #dur - 3
+    return U.fit(s.title, tw) .. " " .. U.fit(s.artist, aw) .. " " .. dur .. " "
+end
+
+-- Scrollable list in the content area. items: array; draw_item(item, i, x, y, w, row_h, bg)
+local function draw_list(lay, key, y0, items, draw_item, on_tap)
+    local x, w = 1, lay.w - 6
+    local y1 = lay.bottom
+    local rows = math.max(1, math.floor((y1 - y0 + 1) / lay.row_h))
+    local total = #items
+    local first = U.clamp(A.scroll[key] or 1, 1, math.max(1, total - rows + 1))
+    A.scroll[key] = first
+    for r = 0, rows - 1 do
+        local i = first + r
+        local y = y0 + r * lay.row_h
+        local bg = (r % 2 == 0) and THEME.row or THEME.row_alt
+        local item = items[i]
+        cv:fill(x, y, w, lay.row_h, bg)
+        if item then
+            draw_item(item, i, x, y, w, lay.row_h, bg)
+            cv:region(x, y, w, lay.row_h, function() on_tap(item, i) end)
+        end
+    end
+    -- Scroll buttons
+    local sx = lay.w - 4
+    local bh = math.min(3, math.floor((y1 - y0 + 1) / 3))
+    local function scroll_by(n) return function() A.scroll[key] = U.clamp(first + n, 1, math.max(1, total - rows + 1)) end end
+    cv:fill(sx - 1, y0, 6, y1 - y0 + 1, THEME.bg)
+    cv:button(sx, y0, 5, bh, "\30", THEME.text, THEME.button, scroll_by(-rows))
+    cv:button(sx, y1 - bh + 1, 5, bh, "\31", THEME.text, THEME.button, scroll_by(rows))
+    local pages = math.max(1, math.ceil(total / rows))
+    local page = math.floor((first - 1) / rows) + 1
+    local mid = math.floor((y0 + bh + y1 - bh) / 2)
+    cv:center(sx, mid, 5, ("%d"):format(page), THEME.dim)
+    cv:center(sx, mid + 1, 5, "/" .. pages, THEME.dim)
+    -- Tapping the track between the arrows scrolls by half a page.
+    cv:region(sx, y0 + bh, 5, mid - y0 - bh, scroll_by(-math.max(1, math.floor(rows / 2))))
+    cv:region(sx, mid + 2, 5, (y1 - bh) - (mid + 2) + 1, scroll_by(math.max(1, math.floor(rows / 2))))
+    return rows
+end
+
+local function draw_song_item(s, i, x, y, w, rh, bg)
+    local playing = P.current == s
+    local fg = playing and THEME.accent or THEME.text
+    if rh >= 2 then
+        cv:text(x + 1, y, U.fit((playing and "\16 " or "") .. s.title, w - 9), fg, bg)
+        cv:text(x + 1, y + 1, U.fit(s.artist ~= "" and s.artist or "Unknown artist", w - 9), THEME.dim, bg)
+        cv:text(x + w - 7, y, ("%6s"):format(U.fmt_time(L.duration_ms(s))), THEME.dim, bg)
+    else
+        cv:text(x + 1, y, song_line(s, w - 1), fg, bg)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Views
+---------------------------------------------------------------------------
+local function open_song_popup(song, qi)
+    A.popup = { song = song, qi = qi }
+end
+
+local function view_library(lay)
+    local list = L.sorted(A.sort)
+    local y = 2
+    cv:fill(1, y, lay.w, 1, THEME.bg)
+    cv:text(2, y, "Sort:", THEME.dim)
+    cv:button(8, y, 7, 1, "Title", THEME.text, A.sort == "title" and THEME.sel or THEME.button,
+        function() A.sort = "title"; A.scroll.library = 1 end)
+    cv:button(16, y, 8, 1, "Artist", THEME.text, A.sort == "artist" and THEME.sel or THEME.button,
+        function() A.sort = "artist"; A.scroll.library = 1 end)
+    local nd = 0
+    for _ in pairs(L.disks) do nd = nd + 1 end
+    local info = ("%d songs on %d floppies"):format(#L.songs, nd)
+    local bx = lay.w - 22
+    cv:text(26, y, U.fit(info, math.max(0, bx - 27)), THEME.dim)
+    cv:button(bx, y, 10, 1, "Scan new", THEME.text, THEME.button, function()
+        A.notify("Scanning for new floppies..."); A.actions.rescan(false) end)
+    cv:button(bx + 11, y, 11, 1, "Full scan", THEME.text, THEME.button, function()
+        A.notify("Re-reading every floppy..."); A.actions.rescan(true) end)
+
+    local y0 = 3
+    if not lay.compact and lay.w >= 60 then
+        -- A-Z jump bar
+        local letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        local cw = math.max(2, math.floor((lay.w - 6) / #letters))
+        cv:fill(1, 3, lay.w, 1, THEME.bg)
+        for i = 1, #letters do
+            local ch = letters:sub(i, i)
+            local x = 1 + (i - 1) * cw
+            cv:button(x, 3, cw - 1, 1, ch, THEME.accent2, THEME.panel, function()
+                A.scroll.library = L.jump_index(list, ch)
+            end)
+        end
+        y0 = 5
+    end
+    if #list == 0 then
+        cv:center(1, y0 + 2, lay.w, "No songs yet.", THEME.dim)
+        cv:center(1, y0 + 4, lay.w, "Put song floppies in the storage chests and tap \"Scan new\",", THEME.dim)
+        cv:center(1, y0 + 5, lay.w, "or drop .dfpwm files onto the master computer's screen.", THEME.dim)
+        return
+    end
+    draw_list(lay, "library", y0, list, draw_song_item, function(s) open_song_popup(s) end)
+end
+
+local KEYS = { "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-&." }
+
+local function view_search(lay)
+    local y = 2
+    cv:fill(1, y, lay.w, 1, THEME.bg)
+    cv:text(2, y, "Search:", THEME.dim)
+    cv:fill(10, y, lay.w - 30, 1, THEME.panel)
+    cv:text(11, y, U.fit(A.query .. "_", lay.w - 32), THEME.text, THEME.panel)
+    cv:button(lay.w - 19, y, 6, 1, "\27", THEME.text, THEME.button, function()
+        A.query = A.query:sub(1, -2); A.scroll.search = 1 end)
+    cv:button(lay.w - 12, y, 8, 1, "Clear", THEME.text, THEME.button, function()
+        A.query = ""; A.scroll.search = 1 end)
+
+    -- On-screen keyboard
+    local kh = lay.compact and 1 or 2
+    local kw = U.clamp(math.floor((lay.w - 8) / 13) - 1, 2, 7)
+    local y0 = 4
+    for r, row in ipairs(KEYS) do
+        local ky = y0 + (r - 1) * (kh + (lay.compact and 0 or 1))
+        local kx = 2 + (r - 1)
+        for i = 1, #row do
+            local ch = row:sub(i, i)
+            cv:button(kx + (i - 1) * (kw + 1), ky, kw, kh, ch, THEME.text, THEME.button, function()
+                A.query = A.query .. ch:lower(); A.scroll.search = 1 end)
+        end
+        if r == #KEYS then
+            local sx = kx + #row * (kw + 1)
+            cv:button(sx, ky, kw * 2 + 1, kh, "Space", THEME.text, THEME.button, function()
+                A.query = A.query .. " "; A.scroll.search = 1 end)
+        end
+    end
+    local list_top = y0 + #KEYS * (kh + (lay.compact and 0 or 1)) + 1
+    local results = L.search(A.query)
+    cv:text(2, list_top - 1, ("%d results"):format(#results), THEME.dim)
+    if list_top <= lay.bottom then
+        draw_list(lay, "search", list_top, results, draw_song_item, function(s) open_song_popup(s) end)
+    end
+end
+
+local function view_queue(lay)
+    local y = 2
+    cv:fill(1, y, lay.w, 1, THEME.bg)
+    local nxt = P.up_next()
+    cv:text(2, y, ("%d in queue"):format(#P.queue), THEME.dim)
+    cv:button(16, y, 9, 1, "Shuffle", THEME.text, THEME.button, function() P.shuffle_queue() end)
+    cv:button(26, y, 7, 1, "Clear", THEME.text, THEME.button, function() P.clear_queue() end)
+    if nxt then cv:text(35, y, U.fit("Up next: " .. nxt.title, lay.w - 36), THEME.accent2) end
+    if #P.queue == 0 then
+        cv:center(1, 6, lay.w, "The queue is empty.", THEME.dim)
+        cv:center(1, 7, lay.w, P.autoplay and "Autoplay will pick random songs." or "Pick songs in Library or Search.", THEME.dim)
+        return
+    end
+    draw_list(lay, "queue", 3, P.queue, function(e, i, x, yy, w, rh, bg)
+        local s = L.by_id[e.id]
+        if not s then return end
+        cv:text(x + 1, yy, ("%3d"):format(i), THEME.dim, bg)
+        local label = s.title .. (e.auto and "  (autoplay)" or "")
+        if rh >= 2 then
+            cv:text(x + 5, yy, U.fit(label, w - 14), THEME.text, bg)
+            cv:text(x + 5, yy + 1, U.fit(s.artist, w - 14), THEME.dim, bg)
+            cv:text(x + w - 7, yy, ("%6s"):format(U.fmt_time(L.duration_ms(s))), THEME.dim, bg)
+        else
+            cv:text(x + 5, yy, song_line({ title = label, artist = s.artist, bytes = s.bytes }, w - 5), THEME.text, bg)
+        end
+    end, function(e, i)
+        local s = L.by_id[e.id]
+        if s then open_song_popup(s, i) end
+    end)
+end
+
+local function view_speakers(lay)
+    local y = 2
+    cv:fill(1, y, lay.w, 1, THEME.bg)
+    local list = {}
+    for _, s in pairs(N.speakers) do list[#list + 1] = s end
+    table.sort(list, function(a, b)
+        local oa, ob = N.online(a), N.online(b)
+        if oa ~= ob then return oa end
+        return a.id < b.id
+    end)
+    cv:text(2, y, ("%d online / %d known"):format(N.online_count(), #list), THEME.dim)
+    cv:button(24, y, 14, 1, "Update all", THEME.text, THEME.button, function()
+        N.update("*"); A.notify("Sent speaker update to everyone") end)
+    cv:button(39, y, 9, 1, "Resync", THEME.text, THEME.button, function()
+        P.cmd("resync"); A.notify("Re-syncing all speakers") end)
+    cv:button(49, y, 16, 1, "Installer disk", THEME.text, THEME.button, function()
+        local ok, msg = A.actions.installer(); A.notify(msg, 6) end)
+    if #list == 0 then
+        cv:center(1, 6, lay.w, "No speakers have checked in yet.", THEME.dim)
+        cv:center(1, 8, lay.w, "Speaker computers announce themselves every 5 seconds.", THEME.dim)
+        cv:center(1, 9, lay.w, "Make sure they have an ender modem and the same key.", THEME.dim)
+        return
+    end
+    local lay2 = { w = lay.w, h = lay.h, bottom = lay.bottom, row_h = 1 }
+    draw_list(lay2, "speakers", 4, list, function(s, i, x, yy, w, rh, bg)
+        local on = N.online(s)
+        cv:text(x + 1, yy, "\7", on and THEME.good or THEME.bad, bg)
+        local gain = N.gains[s.id] or 1
+        local line = ("%-18s #%-5d %-8s %d spk  %3d%%"):format(
+            U.fit(s.label or "?", 18), s.id, on and (s.state or "?") or "offline",
+            s.nspk or 0, math.floor(gain * 100 + 0.5))
+        if s.build ~= N.speaker_build then line = line .. "  old build " .. tostring(s.build) end
+        cv:text(x + 3, yy, U.fit(line, w - 22), on and THEME.text or THEME.dim, bg)
+        local bx = x + w - 18
+        cv:button(bx, yy, 4, 1, "-", THEME.text, THEME.button, function() N.set_gain(s.id, gain - 0.1) end)
+        cv:button(bx + 5, yy, 4, 1, "+", THEME.text, THEME.button, function() N.set_gain(s.id, gain + 0.1) end)
+        cv:button(bx + 10, yy, 7, 1, on and "mute" or "forget", THEME.text, THEME.button, function()
+            if on then N.set_gain(s.id, gain > 0 and 0 or 1) else N.forget(s.id) end
+        end)
+    end, function() end)
+end
+
+local function draw_popup(lay)
+    local p = A.popup
+    local s = p.song
+    local h = lay.compact and 5 or 9
+    local y = math.max(3, lay.bottom - h + 1)
+    cv:fill(1, y, lay.w, h, THEME.panel)
+    cv:fill(1, y, lay.w, 1, THEME.accent)
+    cv:text(2, y, U.fit(s.title .. (s.artist ~= "" and ("  -  " .. s.artist) or ""), lay.w - 4), C.black, THEME.accent)
+    local meta = ("%s   %s   floppy %s"):format(U.fmt_time(L.duration_ms(s)), s.album or "", s.disk or "?")
+    cv:text(2, y + 1, U.fit(meta, lay.w - 4), THEME.dim, THEME.panel)
+    local bh = lay.compact and 1 or 3
+    local by = y + (lay.compact and 3 or 4)
+    local buttons
+    if p.qi then
+        buttons = {
+            { "\16 Play now", function() P.cmd("play_queue_index", p.qi) end },
+            { "Move to top", function() P.move(p.qi, 1) end },
+            { "Remove", function() P.remove(p.qi) end },
+            { "Cancel", function() end },
+        }
+    else
+        buttons = {
+            { "\16 Play now", function() P.cmd("play", s) end },
+            { "Play next", function() P.enqueue(s, true); A.notify("Playing next: " .. s.title) end },
+            { "+ Queue", function() P.enqueue(s); A.notify("Queued: " .. s.title) end },
+            { "Cancel", function() end },
+        }
+    end
+    local bw = math.floor((lay.w - 2 - (#buttons - 1)) / #buttons)
+    for i, b in ipairs(buttons) do
+        local bx = 2 + (i - 1) * (bw + 1)
+        cv:button(bx, by, bw, bh, b[1], i == 1 and C.black or THEME.text, i == 1 and THEME.accent or THEME.button,
+            function() A.popup = nil; b[2]() end)
+    end
+    -- Swallow taps elsewhere in the popup, close it when tapping outside.
+    cv:region(1, 1, lay.w, lay.bottom, function() A.popup = nil end)
+    for i = 1, #buttons do
+        local bx = 2 + (i - 1) * (bw + 1)
+        local fn = buttons[i][2]
+        cv:region(bx, by, bw, bh, function() A.popup = nil; fn() end)
+    end
+end
+
+local function draw_panel(lay)
+    local y = lay.panel
+    cv:fill(1, y, lay.w, lay.h - y + 1, THEME.panel)
+    local s = P.current
+    local pos, dur = P.position(), P.duration()
+    local state = P.state
+
+    -- Title
+    local title = s and s.title or (state == "stopped" and "Nothing playing" or "...")
+    local artist = s and s.artist or ""
+    if lay.compact then
+        cv:text(2, y, U.fit(title .. (artist ~= "" and ("  -  " .. artist) or ""), lay.w - 12), THEME.text, THEME.panel)
+    else
+        cv:text(2, y + 1, U.fit(title, lay.w - 20), THEME.text, THEME.panel)
+        cv:text(2, y + 2, U.fit(artist, lay.w - 20), THEME.dim, THEME.panel)
+    end
+    local st_text = ({ playing = "PLAYING", paused = "PAUSED", loading = "LOADING", stopped = "STOPPED" })[state] or state
+    local st_col = ({ playing = THEME.good, paused = THEME.warn, loading = THEME.accent2 })[state] or THEME.dim
+    cv:text(lay.w - #st_text - 1, lay.compact and y or y + 1, st_text, st_col, THEME.panel)
+
+    -- Progress bar
+    local py = lay.compact and y + 1 or y + 3
+    local tl, tr = U.fmt_time(pos), U.fmt_time(dur)
+    local bx = #tl + 3
+    local bw = lay.w - bx - #tr - 2
+    cv:text(2, py, tl, THEME.text, THEME.panel)
+    cv:text(lay.w - #tr, py, tr, THEME.text, THEME.panel)
+    local filled = dur > 0 and math.floor(bw * pos / dur + 0.5) or 0
+    cv:fill(bx, py, bw, 1, THEME.bg)
+    cv:fill(bx, py, filled, 1, THEME.accent)
+    if bw > 0 then
+        cv:region(bx, py, bw, 1, function(rx) if dur > 0 then P.cmd("seek", (rx - 1) / bw * dur) end end)
+    end
+
+    -- Buttons
+    local by = lay.compact and y + 2 or y + 5
+    local bh = lay.btn_h
+    local playing = state == "playing" or state == "loading"
+    local rep = ({ off = "Repeat", all = "Rep: all", one = "Rep: one" })[P.repeat_mode]
+    local buttons = {
+        { "\17\17", function() P.cmd("prev") end },
+        { "-10s", function() P.cmd("skip", -10000) end },
+        { playing and "|| Pause" or "\16 Play", function() P.cmd("toggle") end, true },
+        { "+10s", function() P.cmd("skip", 10000) end },
+        { "\16\16", function() P.cmd("next") end },
+        { "Shuffle", P.toggle_shuffle, P.shuffle },
+        { rep, P.cycle_repeat, P.repeat_mode ~= "off" },
+        { "Auto", P.toggle_autoplay, P.autoplay },
+        { "Vol -", function() P.set_volume(P.volume - 0.25) end },
+        { ("%d%%"):format(math.floor(P.volume / 3 * 100 + 0.5)), function() end },
+        { "Vol +", function() P.set_volume(P.volume + 0.25) end },
+    }
+    local gap = 1
+    local avail = lay.w - 2 - gap * (#buttons - 1)
+    local need = 0
+    for _, b in ipairs(buttons) do need = need + #b[1] + 2 end
+    local extra = math.floor((avail - need) / #buttons)
+    local x = 2
+    for i, b in ipairs(buttons) do
+        local w = math.max(2, #b[1] + 2 + extra)
+        if i == #buttons then w = math.max(2, lay.w - x) end
+        local hot = b[3]
+        cv:button(x, by, w, bh, b[1], hot and C.black or THEME.text, hot and THEME.accent or THEME.button, b[2])
+        x = x + w + gap
+    end
+end
+
+local function draw_top(lay)
+    cv:fill(1, 1, lay.w, 1, THEME.bar)
+    cv:text(2, 1, "\14 " .. (cfg.title or "Jukebox"), THEME.accent, THEME.bar)
+    local tabs = {
+        { "library", "Library" },
+        { "search", "Search" },
+        { "queue", ("Queue (%d)"):format(#P.queue) },
+        { "speakers", ("Speakers (%d)"):format(N.online_count()) },
+    }
+    local x = #(cfg.title or "Jukebox") + 6
+    for _, t in ipairs(tabs) do
+        local w = #t[2] + 2
+        local active = A.tab == t[1]
+        cv:button(x, 1, w, 1, t[2], active and C.black or THEME.text, active and THEME.accent or THEME.bar, function()
+            A.tab = t[1]; A.popup = nil
+        end)
+        x = x + w + 1
+    end
+    -- Right side status
+    local status
+    if I.busy then status = I.last or "Importing..."
+    elseif A.toast and U.epoch() < A.toast_until then status = A.toast
+    elseif P.error then status = "! " .. P.error
+    elseif Ch.status ~= "idle" then status = Ch.status
+    else status = os.date and os.date("%H:%M") or "" end
+    local room = lay.w - x - 1
+    if room > 3 then
+        local s = U.fit(status, room)
+        cv:text(lay.w - #s, 1, s, P.error and THEME.warn or THEME.dim, THEME.bar)
+    end
+end
+
+function A.draw()
+    if not cv then return end
+    cv:clear(THEME.bg)
+    local lay = layout()
+    draw_top(lay)
+    if A.tab == "library" then view_library(lay)
+    elseif A.tab == "search" then view_search(lay)
+    elseif A.tab == "queue" then view_queue(lay)
+    elseif A.tab == "speakers" then view_speakers(lay) end
+    if A.popup then draw_popup(lay) end
+    draw_panel(lay)
+    cv:flush()
+end
+
+function A.touch(x, y)
+    local fn, rx, ry = cv:hit(x, y)
+    if fn then
+        local ok, err = pcall(fn, rx, ry)
+        if not ok then U.log("UI error: %s", tostring(err)) end
+    end
+    A.draw()
+end
+
+function A.task()
+    A.draw()
+    local tick = os.startTimer(0.5)
+    local pending = false
+    while true do
+        local ev, a, b, c = os.pullEvent()
+        if ev == "monitor_touch" and a == target_name then
+            A.touch(b, c)
+        elseif ev == "mouse_click" and target_name == "term" then
+            A.touch(b, c)
+        elseif ev == "mouse_scroll" and target_name == "term" then
+            local k = A.tab
+            A.scroll[k] = math.max(1, (A.scroll[k] or 1) + a * 3)
+            A.draw()
+        elseif ev == "monitor_resize" and a == target_name then
+            cv:resize()
+            A.draw()
+        elseif ev == "jb_changed" then
+            if not pending then pending = true; os.queueEvent("jb_redraw") end
+        elseif ev == "jb_redraw" then
+            pending = false
+            A.draw()
+        elseif ev == "timer" and a == tick then
+            A.draw()
+            tick = os.startTimer(0.5)
+        end
+    end
+end
+
+return A
+
+end
+__modules["speaker_source"] = function(...)
+return { build = "c0a66141", source = [[
+-- Jukebox speaker
+-- Built from https://github.com/rumblefrog/cc-music by tools/build.lua. Do not edit; edit src/ instead.
+local __base_require = require
+local __modules, __loaded = {}, {}
+local function require(name)
+    local v = __loaded[name]
+    if v ~= nil then return v end
+    local f = __modules[name]
+    if not f then return __base_require(name) end
+    v = f(name)
+    if v == nil then v = true end
+    __loaded[name] = v
+    return v
+end
+__modules["shared.sha256"] = function(...)
+-- SHA-256 and HMAC-SHA256 in pure Lua (bit32), compatible with CC:Tweaked.
+-- Strings are treated as raw bytes. Digests are returned as 32-byte binary strings.
+
+local band, bxor, bnot, rrotate, rshift = bit32.band, bit32.bxor, bit32.bnot, bit32.rrotate, bit32.rshift
+local byte, char, rep, floor, concat = string.byte, string.char, string.rep, math.floor, table.concat
+
+local K = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+local INIT = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
+local M32 = 4294967296
+
+local w = {}
+
+-- Process every complete 64-byte block of `s` into state H (in place).
+local function compress(H, s)
+    local h0, h1, h2, h3, h4, h5, h6, h7 = H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8]
+    for blk = 1, #s - 63, 64 do
+        for i = 0, 15 do
+            local a, b, c, d = byte(s, blk + i * 4, blk + i * 4 + 3)
+            w[i] = ((a * 256 + b) * 256 + c) * 256 + d
+        end
+        for i = 16, 63 do
+            local x, y = w[i - 15], w[i - 2]
+            local s0 = bxor(rrotate(x, 7), rrotate(x, 18), rshift(x, 3))
+            local s1 = bxor(rrotate(y, 17), rrotate(y, 19), rshift(y, 10))
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) % M32
+        end
+        local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
+        for i = 0, 63 do
+            local S1 = bxor(rrotate(e, 6), rrotate(e, 11), rrotate(e, 25))
+            local ch = bxor(band(e, f), band(bnot(e), g))
+            local t1 = h + S1 + ch + K[i + 1] + w[i]
+            local S0 = bxor(rrotate(a, 2), rrotate(a, 13), rrotate(a, 22))
+            local maj = bxor(band(a, b), band(a, c), band(b, c))
+            h, g, f, e, d, c, b, a = g, f, e, (d + t1) % M32, c, b, a, (t1 + S0 + maj) % M32
+        end
+        h0, h1, h2, h3 = (h0 + a) % M32, (h1 + b) % M32, (h2 + c) % M32, (h3 + d) % M32
+        h4, h5, h6, h7 = (h4 + e) % M32, (h5 + f) % M32, (h6 + g) % M32, (h7 + h) % M32
+    end
+    H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8] = h0, h1, h2, h3, h4, h5, h6, h7
+end
+
+local function u32be(x)
+    return char(floor(x / 16777216) % 256, floor(x / 65536) % 256, floor(x / 256) % 256, x % 256)
+end
+
+-- Finish hashing `msg`, given state H which already absorbed `prefix_len` bytes (a multiple of 64).
+local function finish(H, msg, prefix_len)
+    local len = #msg
+    local total_bits = (prefix_len + len) * 8
+    local tail = msg .. "\128" .. rep("\0", (55 - len) % 64)
+        .. u32be(floor(total_bits / M32)) .. u32be(total_bits % M32)
+    compress(H, tail)
+    local out = {}
+    for i = 1, 8 do out[i] = u32be(H[i]) end
+    return concat(out)
+end
+
+local function copy(H) return { H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8] } end
+
+local function sha256(msg)
+    return finish(copy(INIT), msg, 0)
+end
+
+local function xor_pad(key, v)
+    local out = {}
+    for i = 1, 64 do out[i] = char(bxor(byte(key, i) or 0, v)) end
+    return concat(out)
+end
+
+--- Build an HMAC-SHA256 function for a fixed key. The inner/outer pads are
+-- pre-absorbed so each call only hashes the message plus one extra block.
+local function hmac_for(key)
+    if #key > 64 then key = sha256(key) end
+    local Hi, Ho = copy(INIT), copy(INIT)
+    compress(Hi, xor_pad(key, 0x36))
+    compress(Ho, xor_pad(key, 0x5c))
+    return function(msg)
+        local inner = finish(copy(Hi), msg, 64)
+        return finish(copy(Ho), inner, 64)
+    end
+end
+
+local function hmac(key, msg) return hmac_for(key)(msg) end
+
+local function hex(s)
+    return (s:gsub(".", function(c) return ("%02x"):format(byte(c)) end))
+end
+
+return { sha256 = sha256, hmac = hmac, hmac_for = hmac_for, hex = hex }
+
+end
+__modules["shared.proto"] = function(...)
+-- Wire protocol shared by the master and the speakers.
+--
+-- Every message is a 4-element table sent with modem.transmit:
+--   { "JBX1", header, payload, tag }
+-- header  = "|"-joined fields: kind, sender session, sequence number, epoch ms, kind-specific fields...
+-- payload = raw string (DFPWM audio, serialized table, or Lua source)
+-- tag     = first 16 bytes of HMAC-SHA256(mac_key, header .. "\n" .. payload)
+--
+-- Messages from the master (kind A/X/I/U) are only accepted by speakers when the tag is valid and
+-- the (session, sequence, time) triple is fresh, so nobody without the secret can make speakers play,
+-- and recorded traffic cannot be replayed later.
+
+local sha = require("shared.sha256")
+
+local P = {}
+
+P.MAGIC = "JBX1"
+P.RATE = 6000           -- DFPWM bytes per second (48 kHz, 1 bit per sample)
+P.CHUNK = 6000          -- bytes per audio message (1 second)
+P.SAMPLES_PER_MS = 48
+P.MAX_SKEW = 15000      -- messages older/newer than this (ms) are rejected
+
+-- Message kinds
+P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100        payload = dfpwm
+P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
+P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
+P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source
+P.HELLO = "H"      -- speaker -> master:  H|sess|seq|t|computer_id|build|state|nspk      payload = label
+
+--- Derive the MAC function and the modem channel from the shared secret.
+function P.derive(secret)
+    local mac_key = sha.sha256("jukebox-mac:" .. secret)
+    local ch = sha.sha256("jukebox-channel:" .. secret)
+    local channel = 1000 + (ch:byte(1) * 256 + ch:byte(2)) % 60000
+    return { mac = sha.hmac_for(mac_key), channel = channel }
+end
+
+local function fmt(v)
+    if type(v) == "number" then
+        if v == math.floor(v) then return ("%d"):format(v) end
+        return tostring(v)
+    end
+    return tostring(v)
+end
+
+function P.encode(ctx, fields, payload)
+    payload = payload or ""
+    local parts = {}
+    for i = 1, #fields do parts[i] = fmt(fields[i]) end
+    local header = table.concat(parts, "|")
+    local tag = ctx.mac(header .. "\n" .. payload):sub(1, 16)
+    return { P.MAGIC, header, payload, tag }
+end
+
+--- Cheap structural check. Returns the header fields (strings) or nil.
+function P.parse(msg)
+    if type(msg) ~= "table" or msg[1] ~= P.MAGIC then return nil end
+    local header, payload, tag = msg[2], msg[3], msg[4]
+    if type(header) ~= "string" or type(payload) ~= "string" or type(tag) ~= "string" then return nil end
+    if #header > 512 or #tag ~= 16 then return nil end
+    local f = {}
+    for part in (header .. "|"):gmatch("([^|]*)|") do f[#f + 1] = part end
+    if #f < 4 then return nil end
+    f.seq = tonumber(f[3])
+    f.t = tonumber(f[4])
+    if not f.seq or not f.t then return nil end
+    return f
+end
+
+--- Expensive check: recompute the HMAC.
+function P.verify(ctx, msg)
+    return ctx.mac(msg[2] .. "\n" .. msg[3]):sub(1, 16) == msg[4]
+end
+
+--- Replay guard (one per remote sender).
+function P.new_guard() return { sess = nil, seq = -1, t = -1 } end
+
+function P.fresh(guard, f, now)
+    local t = f.t
+    if math.abs(t - now) > P.MAX_SKEW then return false end
+    if f[2] == guard.sess then return f.seq > guard.seq end
+    return t > guard.t
+end
+
+function P.commit(guard, f)
+    guard.sess, guard.seq = f[2], f.seq
+    if f.t > guard.t then guard.t = f.t end
+end
+
+--- Random hex string (not cryptographic; used for session ids).
+function P.random_id(n)
+    local out = {}
+    for i = 1, n or 8 do out[i] = ("%x"):format(math.random(0, 15)) end
+    return table.concat(out)
+end
+
+P.hex = sha.hex
+P.sha256 = sha.sha256
+
+return P
+
+end
+-- entry point
+-- Jukebox speaker client.
+--
+-- Install as /startup.lua on any computer with an ender (or wireless) modem and one or more speakers.
+-- It listens for signed audio from the master, decodes it and plays it at the exact time the master
+-- asked for, so every speaker on the network stays in sync, including ones that boot mid-song.
+-- The master can push a new version of this file over the air (signed), so it rarely needs touching.
+
+local proto = require("shared.proto")
+
+local BUILD = "c0a66141"   -- replaced by the build script with a hash of this file
+local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
+local KEY_PATH = "/.jukebox/key"
+local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
+local HELLO_EVERY = 5               -- seconds between presence announcements
+local MASTER_TIMEOUT_MS = 15000
+
+local epoch = function() return os.epoch("utc") end
+local floor = math.floor
+
+---------------------------------------------------------------------------
+-- DFPWM decoder (identical output to cc.audio.dfpwm, inlined for speed)
+---------------------------------------------------------------------------
+local BITS = {}
+for b = 0, 255 do
+    local x = b
+    for j = 1, 8 do BITS[b * 8 + j] = x % 2 == 1; x = (x - x % 2) / 2 end
+end
+
+local function make_decoder()
+    local charge, strength, pbit = 0, 0, false
+    local lpc, pcharge, pbit2 = 0, 0, false
+    local byte = string.byte
+    return function(input)
+        local out, n = {}, 0
+        for i = 1, #input do
+            local base = byte(input, i) * 8
+            for j = 1, 8 do
+                local bit = BITS[base + j]
+                local target = bit and 127 or -128
+                local nc = charge + floor((strength * (target - charge) + 512) / 1024)
+                if nc == charge and nc ~= target then nc = nc + (bit and 1 or -1) end
+                if bit == pbit then
+                    if strength ~= 1023 then strength = strength + 1 end
+                elseif strength ~= 0 then
+                    strength = strength - 1
+                end
+                if strength < 8 then strength = 8 end
+                charge, pbit = nc, bit
+                local aj = nc
+                if bit ~= pbit2 then aj = floor((nc + pcharge + 1) / 2) end
+                pcharge, pbit2 = nc, bit
+                lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
+                n = n + 1
+                out[n] = lpc
+            end
+        end
+        return out
+    end
+end
+
+---------------------------------------------------------------------------
+-- Setup: key, modem, speakers
+---------------------------------------------------------------------------
+local function read_file(path)
+    local h = fs.open(path, "rb")
+    if not h then return nil end
+    local s = h.readAll()
+    h.close()
+    return s
+end
+
+local function write_file(path, data)
+    local dir = fs.getDir(path)
+    if dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
+    local h = fs.open(path, "wb")
+    h.write(data)
+    h.close()
+end
+
+local secret
+if SECRET:sub(1, 2) ~= "@@" then secret = SECRET else secret = read_file(KEY_PATH) end
+if not secret or secret == "" then
+    term.clear()
+    term.setCursorPos(1, 1)
+    print("Jukebox speaker setup")
+    print("Type the jukebox key shown on the master")
+    print("(master terminal: press K).")
+    write("Key: ")
+    secret = read():gsub("[^%w]", ""):upper()
+    write_file(KEY_PATH, secret)
+end
+secret = secret:gsub("[^%w]", ""):upper()
+
+local ctx = proto.derive(secret)
+local my_id = os.getComputerID()
+local my_sess = proto.random_id(12)
+local my_seq = 0
+
+local modem, modem_name
+local speakers = {}     -- list of {name=, p=}
+
+local function find_peripherals()
+    modem, modem_name = nil, nil
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "modem") then
+            local m = peripheral.wrap(name)
+            if m.isWireless() then modem, modem_name = m, name end
+        end
+    end
+    if modem then modem.open(ctx.channel) end
+    speakers = {}
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "speaker") then speakers[#speakers + 1] = { name = name, p = peripheral.wrap(name) } end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Playback state
+---------------------------------------------------------------------------
+local queue = {}            -- decoded chunks waiting to be pushed: {pcm, play_at, dur, stream, idx, vol, done={}}
+local expected_end = nil    -- epoch ms at which the audio we've pushed so far finishes playing
+local decoder, dec_stream, dec_idx = nil, nil, nil
+local wait_timer = nil
+local gain = 1
+local info = {}
+local master_seen = 0
+local master_guard = proto.new_guard()
+local last_error = nil
+local dirty = true
+
+local function stop_all()
+    for _, s in ipairs(speakers) do pcall(s.p.stop) end
+    queue = {}
+    expected_end = nil
+    decoder, dec_stream, dec_idx = nil, nil, nil
+    dirty = true
+end
+
+local function status()
+    return (expected_end and expected_end > epoch()) and "playing" or "idle"
+end
+
+local function trim(pcm, n)
+    local out, len = {}, #pcm
+    for i = n + 1, len do out[i - n] = pcm[i] end
+    return out
+end
+
+local function schedule(at)
+    local delay = (at - epoch()) / 1000
+    if delay < 0 then delay = 0 end
+    wait_timer = os.startTimer(delay)
+end
+
+-- Decide when/how the head chunk starts. Returns "ok", "drop" or "wait".
+local function prepare(c, now)
+    if expected_end == nil then
+        -- Starting from silence: wait for the chunk's slot, then skip whatever we're late by.
+        if c.play_at > now + 25 then schedule(c.play_at); return "wait" end
+        local late = now - c.play_at
+        if late >= c.dur - 20 then return "drop" end
+        if late > 10 then
+            local n = floor(late * proto.SAMPLES_PER_MS)
+            c.pcm = trim(c.pcm, n); c.dur = c.dur - n / proto.SAMPLES_PER_MS
+        end
+        c.start_at = now
+    else
+        local drift = expected_end - c.play_at
+        if drift > TOL_MS then
+            -- We're behind the others: drop the audio we're late by.
+            local n = floor(drift * proto.SAMPLES_PER_MS)
+            if n >= #c.pcm then return "drop" end
+            c.pcm = trim(c.pcm, n); c.dur = c.dur - n / proto.SAMPLES_PER_MS
+        elseif drift < -TOL_MS then
+            -- Gap in the stream: let the buffer drain, then start fresh on time.
+            schedule(c.play_at - 40); return "wait"
+        end
+        c.start_at = math.max(expected_end, now)
+    end
+    return "ok"
+end
+
+-- Push as many queued chunks into the speakers as they will take, respecting play times.
+local function pump()
+    while queue[1] do
+        local c = queue[1]
+        local now = epoch()
+        if expected_end and expected_end < now - 60 then expected_end = nil end -- speakers ran dry
+        local action = "ok"
+        if not c.started then
+            action = prepare(c, now)
+            if action == "wait" then return end
+            c.started = action == "ok"
+        end
+        if action == "ok" then
+            local vol = math.min(3, math.max(0, c.vol * gain))
+            local all = true
+            for _, s in ipairs(speakers) do
+                if not c.done[s.name] then
+                    local ok, res = pcall(s.p.playAudio, c.pcm, vol)
+                    if ok and res then c.done[s.name] = true
+                    elseif not ok then last_error = tostring(res); c.done[s.name] = true
+                    else all = false end
+                end
+            end
+            if not all then return end -- wait for speaker_audio_empty
+            expected_end = c.start_at + c.dur
+        end
+        table.remove(queue, 1)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Messages
+---------------------------------------------------------------------------
+local function send_hello()
+    if not modem then return end
+    my_seq = my_seq + 1
+    local label = os.getComputerLabel() or ("speaker-" .. my_id)
+    modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx,
+        { proto.HELLO, my_sess, my_seq, epoch(), my_id, BUILD, status(), #speakers }, label))
+end
+
+local function self_path()
+    local p = shell and shell.getRunningProgram and shell.getRunningProgram() or "startup.lua"
+    if p:sub(1, 1) ~= "/" then p = "/" .. p end
+    -- Never overwrite a copy on a disk; always install to the computer itself.
+    if p:match("^/disk%d*/") or p:match("^/rom/") then p = "/startup.lua" end
+    return p
+end
+
+local function handle(msg)
+    local f = proto.parse(msg)
+    if not f then return end
+    local kind = f[1]
+    if kind == proto.HELLO then return end -- other speakers
+    if not proto.fresh(master_guard, f, epoch()) then return end
+    if kind == proto.UPDATE and f[5] ~= "*" and tonumber(f[5]) ~= my_id then return end
+    if not proto.verify(ctx, msg) then return end
+    proto.commit(master_guard, f)
+    master_seen = epoch()
+
+    if kind == proto.AUDIO then
+        local stream, idx = tonumber(f[5]), tonumber(f[6])
+        local play_at, vol = tonumber(f[7]), (tonumber(f[8]) or 100) / 100
+        if dec_stream ~= stream or dec_idx ~= idx - 1 then decoder = make_decoder() end
+        dec_stream, dec_idx = stream, idx
+        local pcm = decoder(msg[3])
+        if #pcm == 0 then return end
+        queue[#queue + 1] = { pcm = pcm, play_at = play_at, dur = #pcm / proto.SAMPLES_PER_MS,
+            stream = stream, idx = idx, vol = vol, done = {} }
+        pump()
+    elseif kind == proto.STOP then
+        stop_all()
+    elseif kind == proto.INFO then
+        local ok, t = pcall(textutils.unserialize, msg[3])
+        if ok and type(t) == "table" then
+            info = t
+            gain = (t.gains and t.gains[my_id]) or 1
+            dirty = true
+        end
+    elseif kind == proto.UPDATE then
+        local build, src = f[6], msg[3]
+        if build == BUILD then return end
+        local fn = load(src, "=speaker", "t", {})
+        if not fn then last_error = "update failed to compile"; return end
+        -- Updates arrive without the secret; put ours back so the new build keeps working.
+        local token = '"@' .. '@SECRET@' .. '@"'
+        local at = src:find(token, 1, true)
+        if at then src = src:sub(1, at - 1) .. '"' .. secret .. '"' .. src:sub(at + #token) end
+        local path = self_path()
+        write_file(path .. ".new", src)
+        if fs.exists(path) then fs.delete(path) end
+        fs.move(path .. ".new", path)
+        print("Updated to build " .. build .. ", rebooting...")
+        sleep(0.5)
+        os.reboot()
+    end
+end
+
+---------------------------------------------------------------------------
+-- Terminal status
+---------------------------------------------------------------------------
+local function draw()
+    dirty = false
+    term.setBackgroundColor(colors.black)
+    term.clear()
+    term.setCursorPos(1, 1)
+    term.setTextColor(colors.yellow)
+    print("Jukebox speaker  #" .. my_id .. "  build " .. BUILD)
+    term.setTextColor(colors.white)
+    print("Label:    " .. (os.getComputerLabel() or "-"))
+    print("Modem:    " .. (modem_name or "MISSING (attach an ender modem)"))
+    print("Speakers: " .. #speakers .. (#speakers == 0 and "  (attach a speaker)" or ""))
+    print("Channel:  " .. ctx.channel)
+    local online = master_seen > 0 and epoch() - master_seen < MASTER_TIMEOUT_MS
+    print("Master:   " .. (online and "online" or "waiting..."))
+    print("Status:   " .. status() .. (gain ~= 1 and ("  gain " .. floor(gain * 100) .. "%") or ""))
+    print("")
+    if info.title then
+        term.setTextColor(colors.lightBlue)
+        print("Now: " .. tostring(info.title))
+        if info.artist and info.artist ~= "" then print("     " .. tostring(info.artist)) end
+    end
+    if last_error then
+        term.setTextColor(colors.red)
+        print("")
+        print("Last error: " .. last_error)
+    end
+    term.setTextColor(colors.white)
+end
+
+---------------------------------------------------------------------------
+-- Main loop
+---------------------------------------------------------------------------
+find_peripherals()
+send_hello()
+local hello_timer = os.startTimer(HELLO_EVERY + math.random())
+local redraw_timer = os.startTimer(1)
+
+while true do
+    if dirty then draw() end
+    local ev = { os.pullEventRaw() }
+    local name = ev[1]
+    if name == "modem_message" then
+        if ev[3] == ctx.channel then
+            local ok, err = pcall(handle, ev[5])
+            if not ok then last_error = tostring(err); dirty = true end
+        end
+    elseif name == "speaker_audio_empty" then
+        pump()
+    elseif name == "timer" then
+        if ev[2] == wait_timer then
+            wait_timer = nil
+            pump()
+        elseif ev[2] == hello_timer then
+            send_hello()
+            hello_timer = os.startTimer(HELLO_EVERY + math.random())
+        elseif ev[2] == redraw_timer then
+            dirty = true
+            redraw_timer = os.startTimer(2)
+        end
+    elseif name == "peripheral" or name == "peripheral_detach" then
+        find_peripherals()
+        stop_all()
+        send_hello()
+    elseif name == "terminate" then
+        stop_all()
+        term.setCursorPos(1, 1)
+        term.clear()
+        print("Jukebox speaker stopped.")
+        return
+    end
+end
+]] }
+end
+-- entry point
+-- Jukebox master controller. Install as /startup.lua on an advanced computer with:
+--   * an ender modem (broadcasts to speakers)
+--   * a wired modem network with disk drives + storage chests full of song floppies
+--   * an advanced monitor (any size; designed for 8x6)
+local U = require("master.util")
+local C = require("master.config")
+local K = require("master.keys")
+local L = require("master.library")
+local Ch = require("master.changer")
+local N = require("master.net")
+local P = require("master.player")
+local I = require("master.ingest")
+local A = require("master.ui.app")
+local Con = require("master.console")
+local Inst = require("master.installer")
+local SPEAKER = require("speaker_source")
+
+local BAKED_SECRET = "@@MASTER_SECRET@@" -- filled in by tools/build.lua (build/ output only)
+
+local function find_monitor(cfg)
+    if cfg.monitor then
+        if peripheral.isPresent(cfg.monitor) then return peripheral.wrap(cfg.monitor), cfg.monitor end
+        U.log("Configured monitor %s not found", cfg.monitor)
+    end
+    local best, best_name, best_area
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "monitor") then
+            local m = peripheral.wrap(name)
+            if m.isColour() then
+                m.setTextScale(cfg.text_scale or 1)
+                local w, h = m.getSize()
+                if not best or w * h > best_area then best, best_name, best_area = m, name, w * h end
+            end
+        end
+    end
+    return best, best_name
+end
+
+local function run()
+    math.randomseed(os.epoch("utc") + os.getComputerID() * 7919)
+    -- Song floppies live in drives on our network; never boot from them.
+    if settings.get("shell.allow_disk_startup") then
+        settings.set("shell.allow_disk_startup", false)
+        settings.save()
+    end
+    if not fs.exists(U.DIR) then fs.makeDir(U.DIR) end
+
+    local cfg = C.load()
+    local secret
+    if BAKED_SECRET:sub(1, 2) ~= "@@" then
+        secret = K.normalize(BAKED_SECRET)
+        if U.read_file(U.DIR .. "/secret") ~= secret then U.write_file(U.DIR .. "/secret", secret) end
+    else
+        secret = K.load_or_create()
+    end
+
+    L.load()
+    Ch.discover(cfg)
+    Ch.refresh()
+    N.init(cfg, secret, SPEAKER.source, SPEAKER.build)
+    P.init(cfg)
+    Con.init(secret)
+
+    local actions = {
+        rescan = function(full) Ch.request({ kind = "scan", full = full }) end,
+        installer = function() return Inst.make(SPEAKER.source, secret) end,
+    }
+    A.actions, Con.actions = actions, actions
+
+    local mon, mon_name = find_monitor(cfg)
+    local tasks = { P.task, N.task, Ch.task, I.task }
+    if mon then
+        A.init(cfg, mon, mon_name)
+        Con.monitor_name = mon_name
+        tasks[#tasks + 1] = Con.task
+    else
+        U.log("No advanced monitor found; showing the jukebox on this screen")
+        A.init(cfg, term, "term")
+    end
+    tasks[#tasks + 1] = A.task
+    tasks[#tasks + 1] = function()
+        while true do
+            local ev = os.pullEvent()
+            if ev == "peripheral" or ev == "peripheral_detach" then
+                sleep(0.5)
+                Ch.discover(cfg)
+                Ch.refresh()
+            end
+        end
+    end
+
+    U.log("Jukebox master started: %d songs, %d drives, %d chests, channel %d",
+        #L.songs, #Ch.drive_list, #Ch.invs, N.channel)
+    if #Ch.drive_list == 0 then U.log("No disk drives found on the network!") end
+    Ch.request({ kind = "scan", full = false })
+    parallel.waitForAny(table.unpack(tasks))
+end
+
+local ok, err = pcall(run)
+if not ok then
+    if err == "Terminated" then
+        term.setBackgroundColor(colors.black)
+        term.clear()
+        term.setCursorPos(1, 1)
+        print("Jukebox stopped. Run 'startup' to start it again.")
+        return
+    end
+    pcall(function() U.write_file(U.DIR .. "/crash.txt", tostring(err)) end)
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.red)
+    term.clear()
+    term.setCursorPos(1, 1)
+    print("Jukebox crashed:")
+    print(tostring(err))
+    print("Restarting in 10 seconds (hold Ctrl+T to stop)...")
+    sleep(10)
+    os.reboot()
+end

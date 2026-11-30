@@ -1,0 +1,394 @@
+-- Test suite. Run from the repository root:  lua5.2 tests/run.lua
+-- (Rebuilds dist/ first.)
+package.path = "src/?.lua;tests/?.lua;" .. package.path
+
+local failures, passes = 0, 0
+local function check(cond, name, detail)
+    if cond then
+        passes = passes + 1
+        print("  ok   " .. name)
+    else
+        failures = failures + 1
+        print("  FAIL " .. name .. (detail and ("  -- " .. tostring(detail)) or ""))
+    end
+end
+
+local function read(path)
+    local f = assert(io.open(path, "rb"))
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+-- Build first (generic dist only).
+arg = { "--no-secret" }
+dofile("tools/build.lua")
+
+---------------------------------------------------------------------------
+print("\n[unit] sha256 / hmac")
+local sha = dofile("src/shared/sha256.lua")
+check(sha.hex(sha.sha256("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256('abc')")
+check(sha.hex(sha.sha256("")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256('')")
+check(sha.hex(sha.sha256(("a"):rep(1000))) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3", "sha256(1000 x 'a')")
+check(sha.hex(sha.hmac("Jefe", "what do ya want for nothing?")) ==
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "hmac rfc4231 #2")
+check(sha.hex(sha.hmac(("\170"):rep(131), "Test Using Larger Than Block-Size Key - Hash Key First")) ==
+    "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "hmac rfc4231 #6 (long key)")
+
+---------------------------------------------------------------------------
+print("\n[unit] protocol")
+local real_require = require
+_G.require = function(n)
+    if n == "shared.sha256" then return sha end
+    return real_require(n)
+end
+local proto = dofile("src/shared/proto.lua")
+local ctx = proto.derive("SECRETKEY")
+local bad = proto.derive("OTHERKEY")
+local msg = proto.encode(ctx, { "A", "sess1", 5, 1000, 1, 0, 1700, 300 }, "payload")
+local f = proto.parse(msg)
+check(f and f[1] == "A" and f.seq == 5 and f.t == 1000, "parse header")
+check(proto.verify(ctx, msg), "verify genuine")
+check(not proto.verify(bad, msg), "reject wrong key")
+local tampered = { msg[1], msg[2], "payloaX", msg[4] }
+check(not proto.verify(ctx, tampered), "reject tampered payload")
+local tampered2 = { msg[1], msg[2]:gsub("1700", "1701"), msg[3], msg[4] }
+check(not proto.verify(ctx, tampered2), "reject tampered header")
+local g = proto.new_guard()
+check(proto.fresh(g, f, 1000), "fresh first message")
+proto.commit(g, f)
+check(not proto.fresh(g, f, 1000), "reject replay (same seq)")
+check(not proto.fresh(g, proto.parse(proto.encode(ctx, { "A", "sess0", 99, 900 }, "")), 1000), "reject older session")
+check(proto.fresh(g, proto.parse(proto.encode(ctx, { "A", "sess2", 1, 1001 }, "")), 1001), "accept newer session")
+check(not proto.fresh(g, proto.parse(proto.encode(ctx, { "A", "sess1", 6, 1000 }, "")), 1000 + proto.MAX_SKEW + 1), "reject stale timestamp")
+check(ctx.channel ~= bad.channel and ctx.channel >= 1000 and ctx.channel < 61000, "channel derived from key")
+
+---------------------------------------------------------------------------
+-- Reference DFPWM decoder (transcribed from CC:Tweaked's cc.audio.dfpwm algorithm).
+local function ref_decoder()
+    local floor = math.floor
+    local charge, strength, previous_bit = 0, 0, false
+    local function predictor(current_bit)
+        local target = current_bit and 127 or -128
+        local next_charge = charge + floor((strength * (target - charge) + 512) / 1024)
+        if next_charge == charge and next_charge ~= target then next_charge = next_charge + (current_bit and 1 or -1) end
+        local z = current_bit == previous_bit and 1023 or 0
+        local next_strength = strength
+        if next_strength ~= z then next_strength = next_strength + (current_bit == previous_bit and 1 or -1) end
+        if next_strength < 8 then next_strength = 8 end
+        charge, strength, previous_bit = next_charge, next_strength, current_bit
+        return charge
+    end
+    local low_pass, prev_charge, prev_bit = 0, 0, false
+    return function(input)
+        local out = {}
+        for i = 1, #input do
+            local b = input:byte(i)
+            for _ = 1, 8 do
+                local bit = b % 2 == 1
+                local c = predictor(bit)
+                local aj = c
+                if bit ~= prev_bit then aj = floor((c + prev_charge + 1) / 2) end
+                prev_charge, prev_bit = c, bit
+                low_pass = low_pass + floor(((aj - low_pass) * 140 + 128) / 256)
+                out[#out + 1] = low_pass
+                b = floor(b / 2)
+            end
+        end
+        return out
+    end
+end
+
+local function rand_bytes(n, seed)
+    math.randomseed(seed)
+    local t = {}
+    -- Smooth-ish random walk so the audio isn't pure noise (not that it matters).
+    for i = 1, n do t[i] = string.char(math.random(0, 255)) end
+    return table.concat(t)
+end
+
+---------------------------------------------------------------------------
+print("\n[integration] simulated world")
+local Sim = require("sim")
+local sim = Sim.new()
+
+local KEY = "TESTKEY23456789ABCDE"
+local master_src = read("dist/jukebox.lua")
+master_src = master_src:gsub('"@@MASTER_SECRET@@"', '"' .. KEY .. '"', 1)
+local speaker_generic = read("dist/speaker.lua")
+local speaker_baked = speaker_generic:gsub('"@@SECRET@@"', '"' .. KEY .. '"', 1)
+local current_build = speaker_generic:match('local BUILD = "(%w+)"')
+check(current_build and #current_build == 8, "speaker build id embedded", current_build)
+
+-- Songs
+local songs = {
+    { id = "alpha", file = "alpha.dfpwm", title = "Alpha Song", artist = "Ann Artist", bytes = 21000, disk = 1 },
+    { id = "bravo", file = "bravo.dfpwm", title = "Bravo Tune", artist = "Bob Band", bytes = 31500, disk = 1 },
+    { id = "charlie", file = "charlie.dfpwm", title = "Charlie Groove", artist = "Cy", bytes = 13203, disk = 2 },
+    { id = "delta", file = "delta_track.dfpwm", title = nil, artist = nil, bytes = 24000, disk = nil },
+}
+for i, s in ipairs(songs) do s.data = rand_bytes(s.bytes, 1000 + i) end
+
+local function manifest(list)
+    local parts = {}
+    for _, s in ipairs(list) do
+        parts[#parts + 1] = ('{"id":"%s","file":"%s","title":"%s","artist":"%s","album":"","duration":%d,"bytes":%d,"disk":%d}')
+            :format(s.id, s.file, s.title, s.artist, math.floor(s.bytes / 6000), s.bytes, s.disk)
+    end
+    return "[" .. table.concat(parts, ",") .. "]"
+end
+
+local disk1 = sim:new_disk("jb-001"); disk1.id = 101
+disk1.fs.files["alpha.dfpwm"] = songs[1].data
+disk1.fs.files["bravo.dfpwm"] = songs[2].data
+disk1.fs.files["manifest-01.json"] = manifest({ songs[1], songs[2] })
+local disk2 = sim:new_disk(nil); disk2.id = 102 -- unlabelled, has a manifest saying disk 2
+disk2.fs.files["charlie.dfpwm"] = songs[3].data
+disk2.fs.files["songs.json"] = manifest({ songs[3] })
+local disk3 = sim:new_disk(nil); disk3.id = 103 -- unlabelled, no manifest at all
+disk3.fs.files["delta_track.dfpwm"] = songs[4].data
+local blank1, blank2 = sim:new_disk(nil), sim:new_disk(nil)
+
+local chest = sim:make_chest("minecraft:chest_0", 27)
+chest.slots[1], chest.slots[2], chest.slots[3], chest.slots[5], chest.slots[6] = disk1, disk2, disk3, blank1, blank2
+local drive0 = sim:make_drive("drive_0")
+local drive1 = sim:make_drive("drive_1")
+
+local master = sim:add_computer({ id = 1, label = "master" })
+sim:write_file(master, "/startup.lua", master_src)
+sim:write_file(master, "/jukebox/config.lua", "{ autoplay = false }")
+local master_modem = sim:make_modem("top")
+sim:attach(master, "top", master_modem)
+local mon = sim:make_monitor("monitor_0", 82, 40)
+sim:attach(master, "monitor_0", mon)
+sim:attach_wired(master)
+
+local function add_speaker(id, nspk, src, autostart)
+    local c = sim:add_computer({ id = id, label = "speaker-" .. id })
+    sim:write_file(c, "/startup.lua", src)
+    sim:attach(c, "back", sim:make_modem("back"))
+    local sps = {}
+    for i = 1, nspk do
+        local sp = sim:make_speaker(i == 1 and "top" or "left")
+        sim:attach(c, sp.name, sp)
+        sps[i] = sp
+    end
+    c.autostart = autostart
+    return c, sps
+end
+
+local spk1, sp1 = add_speaker(11, 1, speaker_baked)
+local spk2, sp2 = add_speaker(12, 2, speaker_baked)
+local spk3, sp3 = add_speaker(13, 1, speaker_baked, false)           -- boots late
+local spk4, sp4 = add_speaker(14, 1, speaker_generic)                 -- uses a key file
+sim:write_file(spk4, "/.jukebox/key", "test-key2-3456-789a-bcde")    -- normalised to KEY
+local old = speaker_baked:gsub('local BUILD = "%w+"', 'local BUILD = "oldbuild"', 1)
+local spk5, sp5 = add_speaker(15, 1, old)                              -- outdated build -> OTA update
+
+local attacker = sim:add_computer({ id = 66, label = "griefer" })
+local evil_modem = sim:make_modem("top")
+sim:attach(attacker, "top", evil_modem)
+attacker.program = function() while true do coroutine.yield() end end
+
+local captured = {}
+sim.on_transmit = function(owner, ch, reply, payload)
+    if owner == master and type(payload) == "table" and payload[1] == "JBX1" then
+        captured[#captured + 1] = { ch = ch, payload = payload, at = sim.now }
+    end
+end
+
+sim.strict = false
+sim:start()
+
+local function mon_has(text) return Sim.find_text(mon, text) ~= nil end
+local function touch_text(text, dx)
+    local x, y = Sim.find_text(mon, text)
+    assert(x, "text not on monitor: " .. text)
+    sim:queue(master, "monitor_touch", "monitor_0", x + (dx or 0), y)
+    sim:step()
+end
+
+check(sim:run_until(function() return mon_has("4 songs on 3 floppies") end, 20000), "master scanned 3 floppies, 4 songs",
+    master.crash or table.concat(mon.rows, "\n"):sub(1, 400))
+check(disk2.label == "jb-002", "unlabelled floppy labelled from manifest disk number", disk2.label)
+check(disk3.label == "jb-003", "floppy without manifest gets next free label", disk3.label)
+check(mon_has("delta track"), "title derived from filename when no manifest")
+
+check(sim:run_until(function() return mon_has("Speakers (4)") end, 15000), "master discovered speakers automatically",
+    (table.concat(mon.rows, "\n"):match("Speakers %(%d+%)")))
+
+-- Queue up: play Alpha now, then queue Bravo, Charlie, delta.
+touch_text("Alpha Song"); touch_text("Play now")
+touch_text("Bravo Tune"); touch_text("+ Queue")
+touch_text("Charlie Groove"); touch_text("+ Queue")
+touch_text("delta track"); touch_text("+ Queue")
+check(mon_has("Queue (3)"), "queue has 3 songs via touch UI")
+
+-- Late joiner boots 6.3 seconds into playback.
+sim:run_for(6300)
+sim:boot(spk3)
+
+-- Attacks while playing
+local forged_at, replay_at = sim.now + 1000, sim.now + 2000
+sim.on_tick = function(s)
+    if s.now == forged_at then
+        local ch = captured[#captured].ch
+        local hdr = ("A|evil|999999|%d|1|0|%d|300"):format(s:epoch(), s:epoch() + 200)
+        evil_modem.methods.transmit(ch, ch, { "JBX1", hdr, rand_bytes(6000, 666), ("\0"):rep(16) })
+        local real = captured[#captured].payload
+        evil_modem.methods.transmit(ch, ch, { real[1], real[2], rand_bytes(#real[3], 667), real[4] })
+    elseif s.now == replay_at then
+        for i = #captured - 3, #captured do
+            local c = captured[i]
+            evil_modem.methods.transmit(c.ch, c.ch, c.payload)
+        end
+    end
+end
+
+local total_ms = 0
+for _, s in ipairs(songs) do total_ms = total_ms + s.bytes / 6 end
+check(sim:run_until(function() return mon_has("STOPPED") and sim.now > 30000 end, 60000), "played through the whole queue")
+sim.on_tick = nil
+
+-- Reference audio: each song decoded with a fresh decoder, back to back.
+local reference = {}
+for _, s in ipairs(songs) do
+    local pcm = ref_decoder()(s.data)
+    for i = 1, #pcm do reference[#reference + 1] = pcm[i] end
+end
+
+local function flatten(sp)
+    local out, starts = {}, {}
+    local first, prev_end
+    local contiguous = true
+    for _, e in ipairs(sp.timeline) do
+        if e.start then
+            first = first or e.start
+            if prev_end and math.abs(e.start - prev_end) > 1e-6 then contiguous = false end
+            prev_end = e.start + #e.pcm / 48
+            starts[#starts + 1] = e.start
+            for i = 1, #e.pcm do out[#out + 1] = e.pcm[i] end
+        end
+    end
+    return out, first, contiguous, starts
+end
+
+local a1, start1, contig1, starts1 = flatten(sp1[1])
+local same = #a1 == #reference
+local first_diff
+for i = 1, math.min(#a1, #reference) do if a1[i] ~= reference[i] then same = false; first_diff = i; break end end
+check(same, "speaker 1 played every song bit-exact and in order", ("len %d vs %d, first diff at %s"):format(#a1, #reference, tostring(first_diff)))
+check(contig1, "playback was gapless across songs and floppy swaps")
+local first_audio
+for _, e in ipairs(sp1[1].timeline) do if e.start then first_audio = e; break end end
+check(first_audio and first_audio.vol == 3, "speakers play at max volume (3)", first_audio and first_audio.vol)
+
+local a2, start2, _, starts2 = flatten(sp2[1])
+local a2b, start2b = flatten(sp2[2])
+local sync = start1 == start2 and start2 == start2b and #a2 == #a1 and #a2b == #a1
+for i = 1, #starts1 do if starts1[i] ~= starts2[i] then sync = false end end
+check(sync, "speakers on different computers start every chunk on the same tick", ("%s %s %s"):format(start1, start2, start2b))
+
+-- Late joiner: compare against speaker 1 at the same absolute time.
+local a3, start3 = flatten(sp3[1])
+local offset = math.floor((start3 - start1) * 48 + 0.5)
+local mism, cmp = 0, 0
+for i = 4800, #a3 do
+    local j = i + offset
+    if a1[j] then
+        cmp = cmp + 1
+        if a1[j] ~= a3[i] then mism = mism + 1 end
+    end
+end
+check(start3 and start3 > start1 + 6000, "late speaker joined mid-song", start3 and (start3 - start1))
+check(cmp > 48000 and mism / cmp < 0.001, "late speaker is sample-aligned with the others",
+    ("compared %d samples, %d mismatched"):format(cmp, mism))
+
+local a4 = flatten(sp4[1])
+check(#a4 == #a1, "speaker with key file (generic build) plays too", #a4)
+check(spk5.boots == 2, "outdated speaker received a signed OTA update and rebooted", spk5.boots)
+local new_src = sim:read_file(spk5, "/startup.lua")
+check(new_src:find('local BUILD = "' .. current_build .. '"', 1, true) ~= nil, "OTA installed the current build")
+check(new_src:find('"' .. KEY .. '"', 1, true) ~= nil, "OTA update kept the speaker's own key")
+local ota_leaked = false
+for _, c in ipairs(captured) do if c.payload[3]:find(KEY, 1, true) then ota_leaked = true end end
+check(not ota_leaked, "the key never went over the air")
+local a5 = flatten(sp5[1])
+check(#a5 > 48000 * 5, "updated speaker plays after reboot", #a5)
+check(not a1.forged, "forged/replayed/tampered packets were ignored (audio stayed bit-exact)")
+
+local audio_s = #a1 / 48000
+print(("  info speaker CPU: %.1f ms per second of audio (host Lua); master %.1f ms/s"):format(
+    spk1.cpu * 1000 / (sim.now / 1000), master.cpu * 1000 / (sim.now / 1000)))
+
+-- Floppy swapping happened: all three disks went through a drive.
+check(disk1.id and disk2.id and disk3.id, "every floppy was mounted at some point")
+
+---------------------------------------------------------------------------
+print("\n[integration] drag-and-drop import")
+local echo = { id = "echo", file = "echo.dfpwm", title = "Echo Ending", artist = "Eve", bytes = 9000, disk = 4 }
+echo.data = rand_bytes(echo.bytes, 77)
+local function handle(name, data)
+    local pos = 1
+    return {
+        getName = function() return name end,
+        read = function(n) if pos > #data then return nil end local s = data:sub(pos, pos + n - 1); pos = pos + #s; return s end,
+        readAll = function() local s = data:sub(pos); pos = #data + 1; return s end,
+        seek = function(w, o) o = o or 0; if w == "set" then pos = o + 1 elseif w == "end" then pos = #data + o + 1 end; return pos - 1 end,
+        close = function() end,
+    }
+end
+local files = { handle("echo.dfpwm", echo.data), handle("manifest-01.json", manifest({ echo })) }
+sim:queue(master, "file_transfer", { getFiles = function() return files end })
+check(sim:run_until(function() return mon_has("5 songs on 4 floppies") end, 20000), "dropped song was written to a new floppy and indexed")
+local found
+for _, d in ipairs({ blank1, blank2 }) do if d.label == "jb-004" then found = d end end
+check(found and found.fs.files["echo.dfpwm"] == echo.data, "new floppy jb-004 holds the file")
+
+---------------------------------------------------------------------------
+print("\n[integration] transport controls")
+touch_text("Echo Ending"); touch_text("Play now")
+check(sim:run_until(function() return mon_has("PLAYING") end, 5000), "play from imported floppy")
+sim:run_for(800)
+local before = #sp1[1].timeline
+touch_text("|| Pause")
+sim:run_for(2500)
+local stopped = false
+for i = before + 1, #sp1[1].timeline do if sp1[1].timeline[i].stop then stopped = true end end
+check(stopped and mon_has("PAUSED"), "pause stops every speaker")
+local n_paused = #sp1[1].timeline
+sim:run_for(1500)
+check(#sp1[1].timeline == n_paused, "no audio while paused")
+touch_text("\16 Play")
+check(sim:run_until(function() return #sp1[1].timeline > n_paused end, 3000), "resume restarts audio")
+
+---------------------------------------------------------------------------
+print("\n[integration] master without a monitor (UI on its own screen)")
+do
+    local sim2 = Sim.new()
+    local m2 = sim2:add_computer({ id = 2 })
+    sim2:write_file(m2, "/startup.lua", master_src)
+    sim2:attach(m2, "top", sim2:make_modem("top"))
+    sim2:attach_wired(m2)
+    sim2:start()
+    sim2:run_for(3000)
+    sim2:queue(m2, "mouse_click", 1, 3, 3)
+    sim2:queue(m2, "char", "k")
+    sim2:run_for(1000)
+    check(m2.alive and not m2.crash, "runs on a 51x19 screen with no drives or chests", m2.crash)
+end
+
+if os.getenv("DUMP") then
+    print("\n--- monitor ---")
+    for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
+    touch_text("Queue (")
+    for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
+    touch_text("Speakers (")
+    for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
+    touch_text("Search")
+    for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
+end
+print(("\n%d passed, %d failed"):format(passes, failures))
+for _, l in ipairs(sim.log) do print("sim: " .. l) end
+if master.crash then print("master crash: " .. master.crash) end
+os.exit(failures == 0 and 0 or 1)

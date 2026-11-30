@@ -1,0 +1,210 @@
+# Distributed jukebox
+
+One **master** computer with a touch monitor streams music to any number of **speaker** computers
+over ender modems. Every speaker plays the same sample at the same moment, speakers that load late
+join in sync, and only your master can make them play anything.
+
+```
+                    ender modem (signed broadcast, 1 s chunks, each with a play time)
+  ┌──────────────┐  ──────────────────────────────────────────────►  ┌────────────┐
+  │ MASTER       │                                                   │ speaker #1 │ ender modem + speaker(s)
+  │ advanced     │ ◄── presence / build reports every 5 s ────────── │ speaker #2 │
+  │ computer     │                                                   │    ...     │
+  └──────┬───────┘                                                   └────────────┘
+         │ wired modem network
+   ┌─────┴──────┬───────────┬──────────────┐
+   │ 8x6 adv.   │ drive_0   │ drive_1      │ chest(s) full of song floppies (jb-001, jb-002, ...)
+   │ monitor    │ (playing) │ (next song)  │ floppies are swapped in and out automatically
+```
+
+Only CC:Tweaked is needed (it ships in ATM10). The disk changer uses plain chests: any inventory on a
+wired modem network can push a floppy into a disk drive on the same network and pull it back out.
+
+## What to build in-game
+
+**Master**
+
+| Block | Notes |
+| --- | --- |
+| Advanced computer | Runs `jukebox.lua` as `startup.lua`. |
+| Ender modem | On any side. Broadcasts to speakers anywhere, any dimension. |
+| Advanced monitor, 8 wide x 6 tall | Touch UI. Any size works; 8x6 at text scale 1 gives about 82x40 characters. |
+| Wired modems + networking cable | Connect the computer, the disk drives and the storage chest(s) into one network. Right-click each wired modem so it turns red ("connected"). |
+| 2 or 3 disk drives | On the wired network (not directly touching the computer). One plays, one preloads the next song's floppy, a third helps with imports/scans. 1 works but songs on another floppy then take a moment to load. |
+| Chest(s) | On the wired network. Holds the song floppies (a double chest holds 54, enough for ~2,800 songs). Add a few blank floppies for drag-and-drop imports. |
+
+Keep other inventories off this wired network, or list the chests to use in the config (below):
+the master treats every inventory it sees as floppy storage.
+
+**Each speaker**
+
+| Block | Notes |
+| --- | --- |
+| Computer (basic is fine) | Runs `speaker.lua` as `startup.lua`. |
+| Ender modem | Any side. |
+| One or more speakers | Touching the computer. Every attached speaker plays. |
+
+## Build the files (once, on your PC)
+
+You need any Lua 5.1 to 5.4 (`brew install lua`, `sudo apt install lua5.4`, or LuaJIT).
+
+```sh
+lua tools/build.lua
+```
+
+This writes:
+
+- `build/jukebox.lua` and `build/speaker.lua`: **upload these.** Your key is baked into both, so
+  speakers need no setup. The key is in `secret.txt` (created on the first build). Both are
+  git-ignored. Keep them private and reuse the same `secret.txt` for future builds, or your
+  speakers will stop listening to the new master.
+- `dist/jukebox.lua` and `dist/speaker.lua`: generic builds without a key (checked in). With these,
+  the master makes its own key, and speakers ask for it on first boot or get it from the installer
+  floppy.
+
+No Lua? Use the `dist/` files: everything works the same, you just hand speakers the key via the
+installer floppy or by typing it once.
+
+## Install
+
+1. **Master:** right-click the master computer, drag `build/jukebox.lua` onto its screen, then run
+   `mv jukebox.lua startup.lua` and `reboot`.
+2. **Speakers**, any of:
+   - Drag `build/speaker.lua` onto each speaker computer, `mv speaker.lua startup.lua`, `reboot`.
+   - Or make an **installer floppy**: on the monitor open *Speakers* and tap *Installer disk*
+     (or press `I` on the master's screen). It uses an empty floppy from a drive or the chest. Put
+     that floppy in a disk drive next to a new speaker computer and turn the computer on; it installs
+     itself and starts playing. Carry a disk drive with you and you never type anything. The floppy
+     holds the key, so don't leave it lying around.
+3. Speakers show up on the *Speakers* tab within 5 seconds. Nothing is configured per speaker.
+
+**Updating later:** drag a new `jukebox.lua` onto the master's screen while it runs; it replaces
+itself and reboots. Speakers whose version differs from the one built into the master are updated
+over the air automatically (signed, and sent without the key; each speaker keeps its own). You only
+ever touch the speakers once.
+
+## Adding songs
+
+Use `tools/convert/ccm-convert.sh` to turn YouTube/Spotify/local audio into DFPWM batches
+(see `tools/convert/README.md`) and [docs/upload.md](upload.md) for the upload limits.
+
+- **Easiest:** with the jukebox running, right-click the master computer and drop one batch folder's
+  files (up to 32 files, under 16 MB) onto its screen. The master loads the right floppy (or labels a
+  blank one as `jb-NNN`), writes the files, and indexes them. Repeat per batch.
+- **By hand:** write songs onto floppies anywhere, put the floppies in the storage chest, then tap
+  *Scan new* on the monitor. New floppies get loaded, read, and labelled.
+
+Each floppy holds `<name>.dfpwm` files at its root plus JSON manifests (`songs.json` or
+`manifest-NN.json`, arrays of `{id, file, title, artist, album, duration, bytes, disk}`). A floppy
+without a manifest still works: titles come from file names.
+
+*Scan new* only reads floppies it hasn't seen. *Full scan* re-reads every floppy (about 15 seconds
+for 40 floppies) and forgets floppies that were taken out. Playback keeps going during scans.
+
+## Using the monitor
+
+- **Library:** every song, sorted by title or artist, with an A-Z jump bar. Tap a song for
+  *Play now*, *Play next* or *+ Queue*.
+- **Search:** on-screen keyboard; matches title, artist and album.
+- **Queue:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
+  *Clear* act on the queue.
+- **Speakers:** every speaker that has checked in, online or not, with per-speaker volume, mute,
+  *Update all*, *Resync* and *Installer disk*.
+- **Bottom bar:** title, progress (tap the bar to seek), previous, -10s, play/pause, +10s, next,
+  Shuffle, Repeat (off/all/one), Auto (play random songs when the queue runs out), volume.
+
+Volume starts at 100%, which is the speaker maximum (CC volume 3.0). Volume changes reach the
+speakers within about 3 seconds, because audio is sent a little ahead.
+
+The master's own screen shows status and the log. Keys: `S` scan new, `F` full scan, `I` installer
+floppy, `U` push update to all speakers, `K` show the key for 20 seconds.
+
+The queue, volume and position are saved, so after a server restart the master carries on where it
+left off.
+
+## Config
+
+`/jukebox/config.lua` on the master is created on first boot with everything commented out:
+
+```lua
+{
+  monitor = "monitor_0",                      -- default: biggest advanced monitor
+  text_scale = 1,
+  inventories = { "minecraft:chest_0" },      -- default: every inventory on the network
+  drives = { "drive_0", "drive_1" },          -- default: every disk drive
+  autoplay = true,
+  title = "Jukebox",
+  start_delay_ms = 700,                       -- head start given to speakers for a new song
+  lead_ms = 2500,                             -- how far ahead audio is sent
+  auto_update_speakers = true,
+}
+```
+
+Peripheral names are printed when you right-click a wired modem.
+
+## How it works
+
+**Sync.** The master reads the song in 1-second chunks (6,000 bytes of DFPWM) and broadcasts each
+chunk about 2.5 seconds early, tagged with the exact `os.epoch("utc")` millisecond it must start
+playing. All computers on a server share that clock. A speaker waits for that moment, then trims off
+whatever it is late by, so all speakers start the same sample on the same server tick. After that,
+CC:Tweaked's speaker buffering keeps them locked together. The next song is scheduled for the exact
+millisecond the previous one ends, so playback is gapless. A speaker that boots mid-song (new install,
+or a player walking into its chunk) receives the next chunk, waits for its slot and comes in aligned.
+
+**Security.** Every message is signed with HMAC-SHA256 using a key only your master and speakers
+know. Speakers drop anything with a bad signature, an old sequence number, or a timestamp more than
+15 seconds off, so other players can't inject audio, replay recorded traffic, or push code. The
+modem channel is also derived from the key. Audio isn't encrypted: someone listening on the channel
+could record the music, which doesn't matter for a jukebox.
+
+**Floppy swapping.** The master keeps an index of every song on every floppy (`/jukebox/library.db`)
+and where each floppy sits. To play a song it pushes that floppy from the chest into a free drive
+(returning the previous one to its slot), locks the drive while reading, and preloads the next song's
+floppy into another drive.
+
+**Speakers are simple.** One file, no config. They decode DFPWM themselves (a 6 KB/s stream instead
+of 48,000 numbers a second) using a decoder that produces output identical to `cc.audio.dfpwm`.
+
+## Server-specific things to know
+
+- **Chunk loading.** A computer only runs while its chunk is loaded. Force-load the master, its
+  drives and chests (FTB Chunks: claim, then force-load). Speakers don't need it: when a player walks
+  in, the chunk loads, the speaker boots and joins the current song in sync.
+- **Claim your chunks.** On a public server anyone can right-click an unprotected computer,
+  terminate the program and read the key, or take the floppies. Claim the area with FTB Chunks so
+  only you (and your team) can interact.
+- **CPU.** All CC computers share the server's Lua thread (`computer_threads` defaults to 1). In
+  testing a speaker used about 9 ms of CPU per second of audio on desktop Lua (decode plus signature
+  check); in-game it is probably a few times that. Dozens of speakers are fine; hundreds aren't.
+  If the server lags, audio may stutter briefly but re-aligns on its own (or tap *Resync*).
+- **Hearing range.** Speaker sound carries roughly 16 blocks per volume unit, so about 48 blocks at
+  max volume. Space speakers accordingly.
+- **Storage math.** DFPWM is 6,000 bytes per second. A 64 MiB floppy holds about 3 hours (roughly
+  50 songs), so 2,000 songs is about 40 floppies. Floppies don't stack, one per slot.
+- **Uploads.** Up to 32 files and under 16 MB per drop. A single song over about 44 minutes can't be
+  uploaded in one piece. See [docs/upload.md](upload.md).
+- **The master never boots from a floppy.** It turns off `shell.allow_disk_startup` so a floppy in
+  one of its networked drives (like the installer floppy) can't take over at boot.
+- **Ender modems** work across dimensions. Plain wireless modems also work within their range.
+
+## Development
+
+```
+src/shared/   sha256 + HMAC, wire protocol            (used by both)
+src/speaker/  speaker program
+src/master/   util, config, keys, library, changer, net, player, ingest, installer, console, ui/
+tools/build.lua   bundler: src/ -> dist/ (+ build/ with your key)
+tests/sim.lua     a small CC:Tweaked world simulator (computers, timers, modems, speakers,
+                  drives, chests, monitors, filesystem)
+tests/run.lua     unit + integration tests
+```
+
+Run `lua5.2 tests/run.lua` (or 5.3/5.4). The integration test boots a master and five speakers in
+the simulator, plays four songs spread over three floppies with two drives, and checks that playback
+is bit-exact and gapless, that speakers on different computers start every chunk on the same tick,
+that a speaker booting mid-song is sample-aligned, that forged, tampered and replayed packets are
+ignored, that drag-and-drop import fills a blank floppy, that an outdated speaker updates itself over
+the air without the key being sent, and that pause/resume works.
+
+The simulator doesn't run the real game, so a real-server check is still worth doing.

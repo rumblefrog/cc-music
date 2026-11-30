@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+jobs:
+  lua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.2 lua5.4
+      - name: Tests (Lua 5.2, same dialect as CC:Tweaked)
+        run: lua5.2 tests/run.lua
+      - name: Build works on Lua 5.4
+        run: lua5.4 tools/build.lua --no-secret
+      - name: dist/ is up to date
+        run: git diff --exit-code dist/
