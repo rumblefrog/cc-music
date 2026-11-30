@@ -3,7 +3,8 @@ local U = require("master.util")
 local proto = require("shared.proto")
 
 local N = {}
-N.speakers = {}   -- computer id -> { id, label, build, state, nspk, seen }
+N.speakers = {}   -- computer id -> { id, label, build, state, nspk, seen, pos, manual_pos, dist }
+-- pos / manual_pos = { x, y, z }: pos comes from the speaker's GPS fix, manual_pos is typed in on the monitor.
 N.gains = {}      -- computer id -> gain multiplier (persisted)
 N.modem_name = nil
 
@@ -44,7 +45,9 @@ end
 
 local function save()
     local sp = {}
-    for id, s in pairs(N.speakers) do sp[id] = { id = s.id, label = s.label, build = s.build } end
+    for id, s in pairs(N.speakers) do
+        sp[id] = { id = s.id, label = s.label, build = s.build, pos = s.pos, manual_pos = s.manual_pos }
+    end
     U.save_table(DB, { gains = N.gains, speakers = sp })
 end
 
@@ -96,6 +99,29 @@ function N.set_gain(id, g)
     U.changed("speakers")
 end
 
+--- Rename a speaker: it sets its own computer label.
+function N.rename(id, label)
+    local s = N.speakers[id]
+    if s then s.label = label; save() end
+    send({ proto.CMD, id, "rename" }, label)
+    U.changed("speakers")
+end
+
+--- Set (or clear, with nil) a hand-entered position for a speaker without GPS.
+function N.set_location(id, x, y, z)
+    local s = N.speakers[id]
+    if not s then return end
+    s.manual_pos = x and { x, y, z } or nil
+    save()
+    U.changed("speakers")
+end
+
+--- Best known position: GPS first, then hand-entered. Returns pos, source ("gps" | "manual") or nil.
+function N.position(s)
+    if s.pos then return s.pos, "gps" end
+    if s.manual_pos then return s.manual_pos, "manual" end
+end
+
 function N.forget(id)
     N.speakers[id] = nil
     N.gains[id] = nil
@@ -103,7 +129,7 @@ function N.forget(id)
     U.changed("speakers")
 end
 
-local function on_hello(msg, f)
+local function on_hello(msg, f, distance)
     local id = tonumber(f[5])
     if not id then return end
     local g = guards[id]
@@ -118,6 +144,13 @@ local function on_hello(msg, f)
     s.label = msg[3]:sub(1, 32)
     s.build, s.state, s.nspk = f[6], f[7], tonumber(f[8]) or 0
     s.seen = U.epoch()
+    s.dist = tonumber(distance)
+    local x, y, z = (f[9] or ""):match("^(%-?%d+),(%-?%d+),(%-?%d+)$")
+    if x then
+        local moved = not s.pos or s.pos[1] ~= tonumber(x) or s.pos[2] ~= tonumber(y) or s.pos[3] ~= tonumber(z)
+        s.pos = { tonumber(x), tonumber(y), tonumber(z) }
+        if moved then save() end
+    end
     if is_new then U.log("New speaker #%d (%s)", id, s.label); save() end
     if not was_online then
         -- Just came online: tell it what's playing right away so it can join the stream.
@@ -135,10 +168,10 @@ end
 function N.task()
     local beacon = os.startTimer(1)
     while true do
-        local ev, a, b, c, d = os.pullEvent()
+        local ev, a, b, c, d, e = os.pullEvent()
         if ev == "modem_message" and b == ctx.channel then
             local f = proto.parse(d)
-            if f and f[1] == proto.HELLO then on_hello(d, f) end
+            if f and f[1] == proto.HELLO then on_hello(d, f, e) end
         elseif ev == "timer" and a == beacon then
             N.info()
             beacon = os.startTimer(5)

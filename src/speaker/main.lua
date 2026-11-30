@@ -213,12 +213,22 @@ end
 ---------------------------------------------------------------------------
 -- Messages
 ---------------------------------------------------------------------------
+-- Where this computer is, from GPS. Computers can't read their own position, so this needs GPS hosts
+-- (see "GPS disk" on the master). Located once at boot: computers don't move.
+local my_pos = ""
+local function locate()
+    if not (gps and gps.locate and modem) then return end
+    local ok, x, y, z = pcall(gps.locate, 2)
+    if ok and x then my_pos = ("%d,%d,%d"):format(floor(x + 0.5), floor(y + 0.5), floor(z + 0.5)) end
+    if modem then modem.open(ctx.channel) end
+end
+
 local function send_hello()
     if not modem then return end
     my_seq = my_seq + 1
     local label = os.getComputerLabel() or ("speaker-" .. my_id)
     modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx,
-        { proto.HELLO, my_sess, my_seq, epoch(), my_id, BUILD, status(), #speakers }, label))
+        { proto.HELLO, my_sess, my_seq, epoch(), my_id, BUILD, status(), #speakers, my_pos }, label))
 end
 
 local function self_path()
@@ -235,7 +245,7 @@ local function handle(msg)
     local kind = f[1]
     if kind == proto.HELLO then return end -- other speakers
     if not proto.fresh(master_guard, f, epoch()) then return end
-    if kind == proto.UPDATE and f[5] ~= "*" and tonumber(f[5]) ~= my_id then return end
+    if (kind == proto.UPDATE or kind == proto.CMD) and f[5] ~= "*" and tonumber(f[5]) ~= my_id then return end
     if not proto.verify(ctx, msg) then return end
     proto.commit(master_guard, f)
     master_seen = epoch()
@@ -258,6 +268,13 @@ local function handle(msg)
             info = t
             gain = (t.gains and t.gains[my_id]) or 1
             dirty = true
+        end
+    elseif kind == proto.CMD then
+        if f[6] == "rename" then
+            local label = msg[3]:gsub("[^%w%-_ '&%.]", ""):sub(1, 32)
+            if label ~= "" then os.setComputerLabel(label) end
+            dirty = true
+            send_hello()
         end
     elseif kind == proto.UPDATE then
         local build, src = f[6], msg[3]
@@ -290,6 +307,7 @@ local function draw()
     print("Jukebox speaker  #" .. my_id .. "  build " .. BUILD)
     term.setTextColor(colors.white)
     print("Label:    " .. (os.getComputerLabel() or "-"))
+    print("Position: " .. (my_pos ~= "" and my_pos:gsub(",", " ") or "unknown (no GPS)"))
     print("Modem:    " .. (modem_name or "MISSING (attach an ender modem)"))
     print("Speakers: " .. #speakers .. (#speakers == 0 and "  (attach a speaker)" or ""))
     print("Channel:  " .. ctx.channel)
@@ -314,6 +332,7 @@ end
 -- Main loop
 ---------------------------------------------------------------------------
 find_peripherals()
+locate()
 send_hello()
 local hello_timer = os.startTimer(HELLO_EVERY + math.random())
 local redraw_timer = os.startTimer(1)

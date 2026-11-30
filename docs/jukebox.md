@@ -103,15 +103,39 @@ for 40 floppies) and forgets floppies that were taken out. Playback keeps going 
 
 ## Using the monitor
 
-- **Library:** every song, sorted by title or artist, with an A-Z jump bar. Tap a song for
-  *Play now*, *Play next* or *+ Queue*.
+- **Sidebar:** *Library*, *Search*, *Up Next* and *Speakers*, plus *Scan new* / *Full scan* for
+  floppies. Status messages (scans, imports, errors) show at the bottom of the sidebar.
+- **Library:** every song, sorted by title or artist. The letters down the right edge jump to that
+  letter and the arrows page through. Tap a song for *Play Now*, *Play Next* or *Add to Up Next*.
 - **Search:** on-screen keyboard; matches title, artist and album.
-- **Queue:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
-  *Clear* act on the queue.
-- **Speakers:** every speaker that has checked in, online or not, with per-speaker volume, mute,
-  *Update all*, *Resync* and *Installer disk*.
-- **Bottom bar:** title, progress (tap the bar to seek), previous, -10s, play/pause, +10s, next,
-  Shuffle, Repeat (off/all/one), Auto (play random songs when the queue runs out), volume.
+- **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
+  *Clear* act on the queue; *Autoplay* plays random songs when the queue runs out.
+- **Speakers:** every speaker that has checked in, online or not, with volume and mute, plus
+  *Resync*, *Update* (all), *Installer* (floppy) and *GPS disk*. Tap a speaker for its own screen:
+  location, distance to the master, last check-in and software build, with *Rename*, *Mute*,
+  *Update* and *Forget*. Tap *Location* to type a position by hand.
+- **Now-playing bar:** title, previous, play/pause, next, the progress bar (tap it to seek), Shuffle,
+  Repeat (off / all / one) and a volume bar (tap it, or use - and +).
+
+Taps light up the control you touched before it acts, so you can see the touch registered.
+
+### Speaker names and locations
+
+A speaker's name is its computer label. The installer floppy labels new speakers `speaker-<id>`;
+*Rename* on the speaker's screen changes the label on the speaker computer itself, remotely.
+
+CC computers can't read their own coordinates, so speakers find theirs with **GPS**, once at boot.
+GPS needs four or more "GPS host" computers with ender modems at known spots, not all in one flat
+plane (for example three on the ground in an L shape and one higher up). To set them up:
+
+1. On the monitor open *Speakers* and tap *GPS disk*. It writes a floppy (from a drive or the chest).
+2. Put a computer with an ender modem down, with a disk drive next to it holding that floppy, and
+   turn it on. It asks for its x y z once (press F3 and look at the computer: *Targeted Block*),
+   then runs `gps host` on every boot. The floppy holds no key, so reuse it for each host.
+3. Reboot the speakers (or wait for their next reboot) so they locate themselves.
+
+Without GPS hosts, speakers show *Unknown*; tap *Location* on a speaker's screen to type its
+position. The distance to the master is shown either way (every wireless message carries it).
 
 Volume starts at 100%, which is the speaker maximum (CC volume 3.0). Volume changes reach the
 speakers within about 3 seconds, because audio is sent a little ahead.

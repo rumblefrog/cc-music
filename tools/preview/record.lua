@@ -84,7 +84,7 @@ end
 sim:make_drive("drive_0")
 sim:make_drive("drive_1")
 
-local master = sim:add_computer({ id = 1, label = "jukebox" })
+local master = sim:add_computer({ id = 1, label = "jukebox", pos = { 100, 70, -200 } })
 sim:write_file(master, "/startup.lua", master_src)
 sim:write_file(master, "/jukebox/config.lua", "{ autoplay = true }")
 sim:attach(master, "top", sim:make_modem("top"))
@@ -121,8 +121,11 @@ mon.methods.setBackgroundColor, mon.methods.setBackgroundColour = set_bg, set_bg
 sim:attach(master, "monitor_0", mon)
 sim:attach_wired(master)
 
+-- Two speakers get a GPS fix; the lobby one has none (no GPS hosts in range).
+local SPEAKER_POS = { { 112, 68, -187, true }, { 131, 64, -214, true }, { 84, 71, -236, false } }
 for i, label in ipairs({ "dance-floor", "bar", "lobby" }) do
-    local c = sim:add_computer({ id = 10 + i, label = label })
+    local sp = SPEAKER_POS[i]
+    local c = sim:add_computer({ id = 10 + i, label = label, pos = { sp[1], sp[2], sp[3] }, gps = sp[4] })
     sim:write_file(c, "/startup.lua", speaker_src)
     sim:attach(c, "back", sim:make_modem("back"))
     for j = 1, (i == 1 and 2 or 1) do
@@ -281,8 +284,38 @@ tap_text("Night Swim", 2000)
 tap_text("Cancel", 1200)
 tap_text("Clear", 1500)
 
-caption("Speakers: every speaker computer, its state and volume")
+caption("Speakers: every speaker computer, its state, position and volume")
 tap_text("Speakers", 3500)
+
+local function tap_key(ch, after)
+    local x, y = find(" " .. ch .. "  ")
+    tap(x + 1, y, after or 450)
+end
+
+caption("Tap a speaker for its details")
+tap_text("dance-floor", 3500)
+caption("Rename it from the monitor: the speaker computer relabels itself")
+tap_text("Rename", 1500)
+for _ = 1, #"dance-floor" do tap_text("\27", 120) end
+tap_text("shift", 500)
+tap_key("S", 450)
+tap_text("shift", 450)
+for _, ch in ipairs({ "t", "a", "g", "e" }) do tap_key(ch) end
+hold(800)
+tap_text("Save", 4500)
+caption("No GPS here: type the position instead")
+tap_text("All Speakers", 2000)
+tap_text("lobby", 2500)
+tap_text("Unknown - tap to set", 1500)
+for _, k in ipairs({ "8", "4", " ", "7", "1", " ", "-", "2", "3", "6" }) do
+    if k == " " then tap_text("space", 400)
+    elseif k == "-" then tap_text("    -    ", 400)
+    else tap_key(k, 400) end
+end
+hold(800)
+tap_text("Save", 3500)
+caption("Speakers list with the new name and positions")
+tap_text("All Speakers", 3500)
 
 caption("Back to the library")
 tap_text("Library", 3000)

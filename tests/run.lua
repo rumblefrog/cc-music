@@ -154,7 +154,7 @@ chest.slots[1], chest.slots[2], chest.slots[3], chest.slots[5], chest.slots[6] =
 local drive0 = sim:make_drive("drive_0")
 local drive1 = sim:make_drive("drive_1")
 
-local master = sim:add_computer({ id = 1, label = "master" })
+local master = sim:add_computer({ id = 1, label = "master", pos = { 0, 64, 0 } })
 sim:write_file(master, "/startup.lua", master_src)
 sim:write_file(master, "/jukebox/config.lua", "{ autoplay = false }")
 local master_modem = sim:make_modem("top")
@@ -178,6 +178,7 @@ local function add_speaker(id, nspk, src, autostart)
 end
 
 local spk1, sp1 = add_speaker(11, 1, speaker_baked)
+spk1.pos, spk1.gps_pos = { 30, 64, -40 }, { 30, 64, -40 } -- has a GPS fix, 50 blocks from the master
 local spk2, sp2 = add_speaker(12, 2, speaker_baked)
 local spk3, sp3 = add_speaker(13, 1, speaker_baked, false)           -- boots late
 local spk4, sp4 = add_speaker(14, 1, speaker_generic)                 -- uses a key file
@@ -373,6 +374,35 @@ touch_text(PLAY, 4)
 check(sim:run_until(function() return #sp1[1].timeline > n_paused end, 3000), "resume restarts audio")
 
 ---------------------------------------------------------------------------
+print("\n[integration] speaker details: GPS, distance, rename, typed location")
+local function tap_key(ch)
+    -- Keyboard keys are drawn as " c  " (label one cell in from the key's left edge).
+    local x, y = Sim.find_text(mon, " " .. ch .. "  ")
+    assert(x, "key not on monitor: " .. ch)
+    sim:queue(master, "monitor_touch", "monitor_0", x + 1, y)
+    sim:run_for(150)
+end
+touch_text("Speakers")
+check(mon_has("30, 64, -40"), "speaker list shows the GPS position")
+touch_text("speaker-11")
+check(mon_has("30, 64, -40  (GPS)"), "detail screen shows the GPS position")
+check(mon_has("50 blocks from the master"), "detail screen shows the distance to the master")
+touch_text("Rename")
+for _ = 1, 2 do touch_text("\27") end
+tap_key("x"); tap_key("y")
+touch_text("Save")
+check(sim:run_until(function() return spk1.label == "speaker-xy" end, 3000), "rename on the monitor relabels the speaker computer", spk1.label)
+check(sim:run_until(function() return mon_has("speaker-xy") end, 7000), "new name shows on the monitor")
+touch_text("All Speakers")
+touch_text("speaker-12")
+check(mon_has("Unknown - tap to set"), "speaker without GPS has no position")
+touch_text("Unknown - tap to set")
+for _, k in ipairs({ "5", "space", "6", "space", "-", "7" }) do
+    if k == "space" or k == "-" then touch_text(k == "space" and "space" or "   -   ") else tap_key(k) end
+end
+touch_text("Save")
+check(mon_has("5, 6, -7  (set by hand)"), "typed location is saved and shown")
+
 print("\n[integration] master without a monitor (UI on its own screen)")
 do
     local sim2 = Sim.new()

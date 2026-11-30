@@ -38,6 +38,76 @@ function Inst.speaker_with_secret(template, secret)
     return template:sub(1, at - 1) .. '"' .. secret .. '"' .. template:sub(at + #token)
 end
 
+-- GPS host setup floppy. CC computers can't read their own position, so speakers find theirs with GPS:
+-- four or more computers with ender modems at known spots answer "where am I?" pings. This floppy turns
+-- the computer it boots in into one of those hosts after asking once for its coordinates.
+local GPS_LOADER = [=[
+-- Jukebox GPS host setup (runs from the floppy at boot).
+if fs.exists("/jukebox/secret") or fs.exists("/.jukebox/key") then
+    -- A jukebox master or speaker: leave it alone.
+    if fs.exists("/startup.lua") then shell.run("/startup.lua") end
+    return
+end
+local modem
+for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.hasType(n, "modem") and peripheral.call(n, "isWireless") then modem = n end
+end
+term.clear(); term.setCursorPos(1, 1)
+print("Jukebox GPS host setup")
+print("")
+if not modem then
+    printError("Attach an ender modem to this computer first, then reboot it.")
+    return
+end
+print("Press F3 and look at this computer to read")
+print("its block position (Targeted Block).")
+print("")
+local x, y, z
+while not x do
+    write("x y z: ")
+    x, y, z = read():match("^%s*(%-?%d+)[%s,]+(%-?%d+)[%s,]+(%-?%d+)%s*$")
+    if not x then print("Type three whole numbers, like: 120 64 -340") end
+end
+local h = fs.open("/startup.lua", "w")
+h.write(("-- Jukebox GPS host\nshell.run(\"gps\", \"host\", %s, %s, %s)\n"):format(x, y, z))
+h.close()
+if not os.getComputerLabel() then os.setComputerLabel("gps-host-" .. os.getComputerID()) end
+print("")
+print("Done. This computer is a GPS host at " .. x .. " " .. y .. " " .. z .. ".")
+print("Take the floppy out; it starts by itself from now on.")
+sleep(2)
+shell.run("/startup.lua")
+]=]
+
+local function write_floppy(label, files)
+    local target
+    for _, d in ipairs(Ch.drive_list) do
+        if d.mount and d.locks == 0 and not L.disk_number(d.label) then target = d; break end
+    end
+    local locked = false
+    if not target then
+        local d, err = Ch.new_disk(label)
+        if not d then return false, "Put an empty floppy in a disk drive or chest first (" .. tostring(err) .. ")" end
+        target, locked = d, true
+    end
+    local ok, err = pcall(function()
+        for name, data in pairs(files) do U.write_file(fs.combine(target.mount, name), data) end
+        peripheral.call(target.name, "setDiskLabel", label)
+        target.label = label
+    end)
+    if locked then Ch.unlock(target) end
+    if not ok then return false, "Writing the floppy failed: " .. tostring(err) end
+    U.log("%s floppy written in %s", label, target.name)
+    return true, target.name
+end
+
+--- Write a GPS host setup floppy. Returns ok, message.
+function Inst.make_gps()
+    local ok, where = write_floppy("jukebox-gps", { ["startup.lua"] = GPS_LOADER })
+    if not ok then return false, where end
+    return true, "GPS floppy ready in " .. where .. ". Boot 4+ computers with ender modems from it."
+end
+
 --- Write an installer to a floppy. Uses a non-song floppy already in a drive, or a blank one from
 -- the storage chests. Returns ok, message.
 function Inst.make(template, secret)

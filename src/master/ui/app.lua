@@ -303,46 +303,68 @@ end
 
 local KEYS = { "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-&." }
 
-local function view_search(lay)
-    local results = L.search(A.query)
-    local y = header(lay, "Search", nil)
-    local x0, x1 = lay.x0, lay.x1
-    local fy = lay.wide and 6 or 2
-    -- Search field
-    local fw = x1 - x0 + 1
-    cv:pill(x0, fy, fw, 1, T.raised, T.bg)
-    if A.query == "" then
-        cv:text(x0 + 2, fy, "Songs, artists, albums", T.dim, T.raised)
-    else
-        cv:text(x0 + 2, fy, cut(A.query, fw - 14) .. "_", T.text, T.raised)
-        cv:text(x1 - 9, fy, "\215 Clear", T.dim, T.raised)
-        cv:region(x1 - 10, fy, 11, 1, function() A.query = ""; A.scroll.search = 1 end)
-    end
-    -- On-screen keyboard: four staggered rows, then space and delete.
+-- On-screen keyboard from row ky0. on_key gets a character, " " for space or "\8" for delete.
+-- opts.numeric: digits, minus, space and delete. opts.shift: a Shift key (opts.caps = it's on), and the
+-- letter keys show the case they type. Returns the last row used.
+local function keyboard(lay, x0, fw, ky0, on_key, opts)
+    opts = opts or {}
     local kh, gap = 1, lay.wide and 1 or 0
     local kw = U.clamp(math.floor((fw - 3) / 10) - 1, 2, 7)
-    local ky0 = fy + 2
-    local function key(x, yy, w, label, fn, fg)
-        cv:pill(x, yy, w, kh, T.raised, T.bg)
-        cv:center(x, yy, w, label, fg or T.text, T.raised)
+    local function key(x, yy, w, label, fn, fg, bg)
+        bg = bg or T.raised
+        cv:pill(x, yy, w, kh, bg, T.bg)
+        cv:center(x, yy, w, label, fg or T.text, bg)
         cv:region(x, yy, w, kh, fn)
     end
+    local rows = opts.numeric and { KEYS[1] } or KEYS
     local last_y = ky0
-    for r, row in ipairs(KEYS) do
+    for r, row in ipairs(rows) do
         local ky = ky0 + (r - 1) * (kh + gap)
         local kx = x0 + (r - 1)
         for i = 1, #row do
             local ch = row:sub(i, i)
-            key(kx + (i - 1) * (kw + 1), ky, kw, ch, function() A.query = A.query .. ch:lower(); A.scroll.search = 1 end)
+            local out = opts.caps and ch or ch:lower()
+            key(kx + (i - 1) * (kw + 1), ky, kw, opts.shift and out or ch, function() on_key(out) end)
         end
         last_y = ky
     end
     local ky = last_y + kh + gap
     local sw = (kw + 1) * 5 - 1
     local sx = x0 + 3 + (kw + 1) * 2
-    key(sx, ky, sw, "space", function() A.query = A.query .. " "; A.scroll.search = 1 end, T.dim)
-    key(sx + sw + 1, ky, kw * 2 + 1, "\27", function() A.query = A.query:sub(1, -2); A.scroll.search = 1 end)
-    last_y = ky
+    local lw = kw * 2 + 1
+    if opts.numeric then
+        key(sx - lw - 1, ky, lw, "-", function() on_key("-") end)
+    elseif opts.shift then
+        key(sx - lw - 1, ky, lw, "shift", function() on_key("\14") end, opts.caps and T.bg or T.dim,
+            opts.caps and T.text or T.raised)
+    end
+    key(sx, ky, sw, "space", function() on_key(" ") end, T.dim)
+    key(sx + sw + 1, ky, lw, "\27", function() on_key("\8") end)
+    return ky
+end
+
+-- A one-row text field with a cursor.
+local function field(x, y, w, text, placeholder)
+    cv:pill(x, y, w, 1, T.raised, T.bg)
+    if text == "" and placeholder then cv:text(x + 2, y, cut(placeholder, w - 4), T.dim, T.raised)
+    else cv:text(x + 2, y, cut(text, w - 5) .. "_", T.text, T.raised) end
+end
+
+local function view_search(lay)
+    local results = L.search(A.query)
+    header(lay, "Search", nil)
+    local x0, x1 = lay.x0, lay.x1
+    local fy = lay.wide and 6 or 2
+    local fw = x1 - x0 + 1
+    field(x0, fy, fw, A.query, "Songs, artists, albums")
+    if A.query ~= "" then
+        cv:text(x1 - 9, fy, "\215 Clear", T.dim, T.raised)
+        cv:region(x1 - 10, fy, 11, 1, function() A.query = ""; A.scroll.search = 1 end)
+    end
+    local last_y = keyboard(lay, x0, fw, fy + 2, function(ch)
+        if ch == "\8" then A.query = A.query:sub(1, -2) else A.query = A.query .. ch end
+        A.scroll.search = 1
+    end)
     local list_top = last_y + 2
     if lay.wide then
         cv:text(x0, list_top, A.query == "" and "All Songs" or ("%d results"):format(#results), T.text, T.bg)
@@ -353,11 +375,9 @@ local function view_search(lay)
     if list_top > lay.bottom then return end
     local rows, first = song_list(lay, "search", list_top, results, nil, function(s) open_sheet(s) end)
     if lay.wide then draw_pager(lay, "search", list_top - 2, #results, rows, first) end
-    local _ = y
 end
 
 local function view_queue(lay)
-    local nxt = P.up_next()
     local sub = #P.queue == 1 and "1 song" or ("%d songs"):format(#P.queue)
     local y = header(lay, "Up Next", sub)
     if lay.wide then
@@ -389,10 +409,174 @@ local function view_queue(lay)
         function(i) return ("%2d"):format(i) end,
         function(s, i) if L.by_id[s.id or ""] then open_sheet(s, i) end end)
     if lay.wide then draw_pager(lay, "queue", y, #items, rows, first) end
-    local _ = nxt
+end
+
+---------------------------------------------------------------------------
+-- Speakers: list, detail screen, rename / location editor
+---------------------------------------------------------------------------
+local function open_page(fn)
+    return function()
+        fn()
+        anim.tab_t = U.epoch()
+        animate(FADE_MS + 50)
+    end
+end
+
+local function ago(t)
+    if not t or t <= 0 then return "not since the master started" end
+    local s = math.floor((U.epoch() - t) / 1000)
+    if s < 10 then return "just now" end
+    if s < 60 then return s .. " s ago" end
+    if s < 3600 then return math.floor(s / 60) .. " min ago" end
+    return math.floor(s / 3600) .. " h ago"
+end
+
+local function fmt_pos(p) return ("%d, %d, %d"):format(p[1], p[2], p[3]) end
+
+local function draw_editor(lay)
+    local e = A.edit
+    local s = N.speakers[e.id]
+    if not s then A.edit = nil; return end
+    local x0, x1 = lay.x0, lay.x1
+    local fw = x1 - x0 + 1
+    local rename = e.kind == "rename"
+    local sub
+    if rename then sub = "New name for " .. (s.label or ("#" .. s.id))
+    else
+        local p, src = N.position(s)
+        sub = (p and src == "gps") and ("GPS says " .. fmt_pos(p) .. ". A typed position is used only without GPS.")
+            or "Block position of the speaker computer (F3), e.g. 120 64 -340"
+    end
+    header(lay, rename and "Rename" or "Location", cut(sub, fw))
+    local fy = lay.wide and 7 or 3
+    field(x0, fy, fw, e.text, rename and "Name" or "x y z")
+    local last_y = keyboard(lay, x0, fw, fy + 2, function(ch)
+        if ch == "\8" then e.text = e.text:sub(1, -2)
+        elseif ch == "\14" then e.caps = not e.caps
+        elseif #e.text < (rename and 32 or 24) then e.text = e.text .. ch end
+    end, { numeric = not rename, shift = rename, caps = e.caps })
+    -- Cancel / (Clear) / Save
+    local by = last_y + 2
+    local bh = lay.wide and 3 or 1
+    local buttons = { { "Cancel", function() A.edit = nil end } }
+    if not rename and s.manual_pos then
+        buttons[#buttons + 1] = { "Clear", function() N.set_location(s.id, nil); A.edit = nil; A.notify("Location cleared") end }
+    end
+    buttons[#buttons + 1] = { "Save", function()
+        if rename then
+            local name = e.text:gsub("^%s+", ""):gsub("%s+$", "")
+            if name == "" then A.notify("Type a name first"); return end
+            N.rename(s.id, name)
+            A.notify("Renamed to " .. name)
+        else
+            local x, y, z = e.text:match("^%s*(%-?%d+)[%s,]+(%-?%d+)[%s,]+(%-?%d+)%s*$")
+            if not x then A.notify("Type three numbers: x y z"); return end
+            N.set_location(s.id, tonumber(x), tonumber(y), tonumber(z))
+            A.notify("Location saved")
+        end
+        A.edit = nil
+    end, true }
+    local bw = math.min(16, math.floor((fw - (#buttons - 1)) / #buttons))
+    local bx = x1 - (#buttons * (bw + 1) - 1) + 1
+    for _, b in ipairs(buttons) do
+        local primary = b[3]
+        cv:pill(bx, by, bw, bh, primary and T.text or T.raised, T.bg)
+        cv:center(bx, by + math.floor((bh - 1) / 2), bw, b[1], primary and T.bg or T.text, primary and T.text or T.raised)
+        cv:region(bx, by, bw, bh, b[2])
+        bx = bx + bw + 1
+    end
+end
+
+local function view_speaker_detail(lay, s)
+    local on = N.online(s)
+    local gain = N.gains[s.id] or 1
+    local muted = gain <= 0
+    local x0, x1 = lay.x0, lay.x1
+    local w = x1 - x0 + 1
+    local state = on and ((s.state == "playing") and "Playing" or "Idle") or "Offline"
+    local name = s.label or ("speaker-" .. s.id)
+    if lay.wide then
+        cv:big(x0, 2, cut(name, math.floor((w - 20) / 3)), T.text, T.bg, BIG)
+        local back = "\171 All Speakers"
+        local bw = #back + 4
+        cv:pill(x1 - bw + 1, 3, bw, 1, T.raised, T.bg)
+        cv:center(x1 - bw + 1, 3, bw, back, T.text, T.raised)
+        cv:region(x1 - bw + 1, 2, bw, 3, open_page(function() A.detail = nil end))
+        cv:text(x0, 5, ("Computer #%d  \183  "):format(s.id), T.dim, T.bg)
+        cv:text(x0 + #("Computer #%d  \183  "):format(s.id), 5, state, on and T.good or T.dim, T.bg)
+    else
+        cv:text(2, 2, cut(name .. "  #" .. s.id .. "  " .. state, lay.w - 14), T.text, T.bg)
+        links(lay.w - 8, 2, { { "Back", function() A.detail = nil end } })
+    end
+
+    local p, src = N.position(s)
+    local loc = p and (fmt_pos(p) .. (src == "gps" and "  (GPS)" or "  (set by hand)")) or "Unknown - tap to set"
+    local dist = (on and s.dist) and (("%d blocks from the master"):format(math.floor(s.dist + 0.5))) or "Unknown"
+    local build = "Build " .. tostring(s.build or "?") .. (s.build == N.speaker_build and "  \183  up to date" or "  \183  update pending")
+    local rows = {
+        { "Location", loc, open_page(function() A.edit = { kind = "loc", id = s.id, text = p and (("%d %d %d"):format(p[1], p[2], p[3])) or "" } end), not p },
+        { "Distance", dist },
+        { "Speakers", ("%d attached"):format(s.nspk or 0) },
+        { "Last seen", on and "just now" or ago(s.seen) },
+        { "Software", build },
+        { "Volume", nil },
+    }
+    local top = lay.wide and 7 or 3
+    local pitch = lay.wide and 2 or 1
+    local card_h = #rows * pitch + (lay.wide and 1 or 0)
+    if lay.wide then cv:pill(x0, top, w, card_h, T.side, T.bg) end
+    local cbg = lay.wide and T.side or T.bg
+    for i, r in ipairs(rows) do
+        local y = top + (lay.wide and 1 or 0) + (i - 1) * pitch
+        cv:text(x0 + 2, y, r[1], T.text, cbg)
+        if r[2] then
+            local v = cut(r[2], w - 18)
+            cv:text(x1 - 2 - #v - (r[3] and 2 or 0), y, v, r[4] and T.accent or T.dim, cbg)
+        end
+        if r[3] then
+            cv:text(x1 - 2, y, "\16", T.faint, cbg)
+            cv:region(x0, y, w, 1, r[3])
+        end
+        if r[1] == "Volume" then
+            local vx = x1 - 15
+            cv:text(vx, y, "-", T.text, cbg)
+            cv:center(vx + 2, y, 9, muted and "Muted" or ("%d%%"):format(math.floor(gain * 100 + 0.5)), T.dim, cbg)
+            cv:text(vx + 12, y, "+", T.text, cbg)
+            cv:region(vx - 2, y, 4, 1, function() N.set_gain(s.id, gain - 0.1) end)
+            cv:region(vx + 10, y, 5, 1, function() N.set_gain(s.id, gain + 0.1) end)
+        end
+        if lay.wide and i < #rows then cv:hline(x0 + 2, y + 1, w - 3, T.raised, cbg) end
+    end
+
+    -- Actions
+    local by = top + card_h + (lay.wide and 2 or 1)
+    local bh = lay.wide and 3 or 1
+    local acts = {
+        { "Rename", open_page(function() A.edit = { kind = "rename", id = s.id, text = s.label or "" } end) },
+        { muted and "Unmute" or "Mute", function() N.set_gain(s.id, muted and 1 or 0) end },
+        { "Update", function() N.update(s.id); A.notify("Sent the latest speaker program") end },
+        { "Forget", function() N.forget(s.id); A.detail = nil; A.notify("Forgot " .. name) end, true },
+    }
+    local bw = math.floor((w - (#acts - 1)) / #acts)
+    for i, a in ipairs(acts) do
+        local bx = x0 + (i - 1) * (bw + 1)
+        cv:pill(bx, by, bw, bh, T.raised, T.bg)
+        cv:center(bx, by + math.floor((bh - 1) / 2), bw, a[1], a[3] and T.danger or T.text, T.raised)
+        cv:region(bx, by, bw, bh, a[2])
+    end
+    if not p and lay.wide and by + bh + 1 <= lay.bottom then
+        cv:text(x0, by + bh + 1, cut("No GPS fix. Boot 4+ computers from a GPS disk to locate speakers", w), T.faint, T.bg)
+        cv:text(x0, by + bh + 2, cut("automatically, or tap Location to type the position.", w), T.faint, T.bg)
+    end
 end
 
 local function view_speakers(lay)
+    if A.edit then return draw_editor(lay) end
+    if A.detail then
+        local s = N.speakers[A.detail]
+        if s then return view_speaker_detail(lay, s) end
+        A.detail = nil
+    end
     local list = {}
     for _, s in pairs(N.speakers) do list[#list + 1] = s end
     table.sort(list, function(a, b)
@@ -404,8 +588,9 @@ local function view_speakers(lay)
     local y = header(lay, "Speakers", sub)
     local acts = {
         { "Resync", function() P.cmd("resync"); A.notify("Re-syncing all speakers") end },
-        { "Update all", function() N.update("*"); A.notify("Sent speaker update to everyone") end },
-        { "Installer disk", function() local _, msg = A.actions.installer(); A.notify(msg, 6) end },
+        { "Update", function() N.update("*"); A.notify("Sent speaker update to everyone") end },
+        { "Installer", function() local _, msg = A.actions.installer(); A.notify(msg, 6) end },
+        { "GPS disk", function() local _, msg = A.actions.gps_disk(); A.notify(msg, 6) end },
     }
     if lay.wide then links(lay.x0 + #sub + 3, y, acts) else links(lay.w - 30, 2, { acts[1], acts[3] }) end
     if #list == 0 then
@@ -427,18 +612,24 @@ local function view_speakers(lay)
         local muted = gain <= 0
         local detail = ("%s  \183  %d speaker%s"):format(on and (s.state or "?") or "offline",
             s.nspk or 0, (s.nspk or 0) == 1 and "" or "s")
+        local p = N.position(s)
+        if p then detail = detail .. "  \183  " .. fmt_pos(p) end
         if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
         local bx = x + w - 26
+        local open = open_page(function() A.detail = s.id end)
         if lay.wide then
             tile(x, yy, 3, 2, on and T.good or T.raised, T.bg)
             local name = cut(s.label or "?", bx - x - 14)
             cv:text(x + 5, yy, name, on and T.text or T.dim, T.bg)
             cv:text(x + 7 + #name, yy, "#" .. s.id, T.faint, T.bg)
-            cv:text(x + 5, yy + 1, cut(detail, bx - x - 7), T.dim, T.bg)
+            cv:text(x + 5, yy + 1, cut(detail, w - 8), T.dim, T.bg)
+            cv:text(x + w - 1, yy + 1, "\16", T.faint, T.bg)
             cv:hline(x + 5, yy + 2, w - 5, T.sep, T.bg)
+            cv:region(x, yy, w, 3, open)
         else
             cv:text(x, yy, "\7", on and T.good or T.faint, T.bg)
             cv:text(x + 2, yy, cut((s.label or "?") .. "  " .. detail, bx - x - 3), on and T.text or T.dim, T.bg)
+            cv:region(x, yy, bx - x - 1, 1, open)
         end
         -- Volume stepper and mute / forget
         cv:pill(bx, yy, 13, 1, T.raised, T.bg)
@@ -654,6 +845,7 @@ local function select_tab(id)
             animate(math.max(NAV_MS, FADE_MS) + 50)
         end
         A.popup = nil
+        A.detail, A.edit = nil, nil
     end
 end
 
