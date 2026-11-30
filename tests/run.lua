@@ -126,6 +126,87 @@ do
         and D.decode_state("a:b:c:d") == nil, "malformed decoder state is rejected")
 end
 
+---------------------------------------------------------------------------
+print("\n[unit] shuffle: artists spread out, every song once per deck, survives a reboot")
+do
+    -- Run master/shuffle.lua against a fake library and an in-memory disk.
+    local disk = {}
+    local U = { DIR = "/jukebox" }
+    U.shuffle = function(t)
+        for i = #t, 2, -1 do local j = math.random(1, i); t[i], t[j] = t[j], t[i] end
+        return t
+    end
+    U.save_table = function(p, t) disk[p] = t end
+    U.load_table = function(p) return disk[p] end
+    U.write_file = function(p, d) disk[p] = d end
+    U.read_file = function(p) return disk[p] end
+    local Lib = { songs = {}, by_id = {}, version = 1 }
+    local function add_song(id, artist)
+        local s = { id = id, artist = artist }
+        Lib.songs[#Lib.songs + 1] = s; Lib.by_id[id] = s; Lib.version = Lib.version + 1
+    end
+    for a = 1, 4 do for n = 1, 10 do add_song(("a%d-%d"):format(a, n), "Artist " .. a) end end
+    for n = 1, 5 do add_song("solo" .. n, "") end -- unknown artist
+    local function load_shuffle()
+        package.loaded["master.util"], package.loaded["master.library"] = U, Lib
+        package.loaded["master.shuffle"] = nil
+        local S = require("master.shuffle")
+        package.loaded["master.util"], package.loaded["master.library"] = nil, nil
+        return S
+    end
+    local S = load_shuffle()
+    math.randomseed(42)
+
+    -- Same-artist neighbours: pure random averages ~6.9 for this library; spread should be near 0.
+    local function clumps(list)
+        local n = 0
+        for i = 2, #list do
+            if list[i].artist ~= "" and list[i].artist == list[i - 1].artist then n = n + 1 end
+        end
+        return n
+    end
+    local total, total_random = 0, 0
+    for _ = 1, 50 do
+        total = total + clumps(S.spread(Lib.songs, function(x) return x.artist end))
+        local r = {}
+        for i, x in ipairs(Lib.songs) do r[i] = x end
+        total_random = total_random + clumps(U.shuffle(r))
+    end
+    check(total / 50 < 1.5 and total_random / 50 > 4, "same-artist songs are spread apart",
+        ("spread %.2f vs random %.2f neighbours"):format(total / 50, total_random / 50))
+
+    S.load()
+    local seen, dups, order = {}, 0, {}
+    for i = 1, 20 do
+        local s = S.next()
+        if seen[s.id] then dups = dups + 1 end
+        seen[s.id] = true; order[i] = s.id
+    end
+    local nxt = S.peek().id
+    -- "Reboot": a fresh module reading the saved deck carries on where it left off.
+    S = load_shuffle(); S.load()
+    check(S.peek().id == nxt, "the deck survives a reboot", nxt .. " vs " .. S.peek().id)
+    add_song("new-song", "Newcomer")
+    local got_new = false
+    for _ = 21, #Lib.songs do
+        local s = S.next()
+        if seen[s.id] then dups = dups + 1 end
+        seen[s.id] = true
+        if s.id == "new-song" then got_new = true end
+    end
+    local all = 0
+    for _ in pairs(seen) do all = all + 1 end
+    check(dups == 0 and all == #Lib.songs, "every song plays once before any repeats", ("%d dups, %d/%d"):format(dups, all, #Lib.songs))
+    check(got_new, "a song added mid-deck is dealt in this deck")
+    local played, total_n = S.progress()
+    check(played == total_n, "deck progress counts every song", played .. "/" .. total_n)
+    local again = S.next()
+    check(again and again.id ~= order[#order], "a new deck starts once the old one runs out")
+    -- Skips the song that is playing right now.
+    local p = S.peek()
+    check(S.peek(p.id).id ~= p.id, "never deals the song that is already playing")
+end
+
 local function rand_bytes(n, seed)
     math.randomseed(seed)
     local t = {}
@@ -435,6 +516,64 @@ for _, k in ipairs({ "5", "space", "6", "space", "-", "7" }) do
 end
 touch_text("Save")
 check(mon_has("5, 6, -7  (set by hand)"), "typed location is saved and shown")
+
+print("\n[integration] typed commands on the master's own screen")
+do
+    local function type_line(text)
+        for ch in text:gmatch(".") do sim:queue(master, "char", ch) end
+        sim:queue(master, "key", 257) -- enter
+        sim:run_for(300)
+    end
+    local function said(text)
+        for i = #master.output, math.max(1, #master.output - 400), -1 do
+            if master.output[i]:find(text, 1, true) then return true end
+        end
+        return false
+    end
+    type_line("help")
+    check(said("rename <spk> <name>"), "help lists the commands")
+    type_line("speakers")
+    check(said("#12  speaker-12") and said("5, 6, -7 (by hand)"), "speakers lists IDs and positions")
+    type_line("rename 12 Back Porch")
+    check(sim:run_until(function() return spk2.label == "Back Porch" end, 3000), "rename <id> <name> relabels the speaker", spk2.label)
+    type_line('rename "back porch" Porch')
+    check(sim:run_until(function() return spk2.label == "Porch" end, 3000), "speakers can be named by their (quoted) name", spk2.label)
+    type_line("mute porch")
+    check(said("Muted Porch"), "mute by part of a name")
+    type_line("vol porch 50")
+    check(said("Porch volume 50%"), "per-speaker volume")
+    type_line("unmute all")
+    check(said("Unmuted Porch") and said("Unmuted speaker-xy"), "unmute all")
+    type_line("pos 13 1 2 3")
+    check(said("speaker-13 is at 1, 2, 3"), "typed position")
+    type_line("rename nobody X")
+    check(said('No speaker called "nobody"'), "unknown speaker is reported")
+    -- Tab completes command names.
+    for ch in ("ren"):gmatch(".") do sim:queue(master, "char", ch) end
+    sim:queue(master, "key", 258)
+    sim:run_for(100)
+    check(said("> rename "), "tab completes a command name")
+    sim:queue(master, "key", 259); for _ = 1, 7 do sim:queue(master, "key", 259) end -- clear the line
+    sim:run_for(100)
+    type_line("find tune")
+    check(said("1  Bravo Tune - Bob Band"), "find lists numbered matches")
+    type_line("add 1")
+    type_line("next charlie")
+    type_line("queue")
+    -- Adding to an empty queue while stopped starts playing it, so Bravo plays and Charlie waits.
+    check(said("Up Next (1):") and said("1  Charlie Groove"), "add / next / queue")
+    type_line("play 1")
+    check(sim:run_until(function() return mon_has("Charlie Groove") and mon_has(PAUSE) end, 3000), "play <n> from the queue list")
+    check(side_count("Up Next") == nil, "playing from the queue list takes it out of Up Next", side_count("Up Next"))
+    type_line("vol 40")
+    check(said("Volume 40%"), "master volume in percent")
+    type_line("status")
+    check(said("Playing: Charlie Groove - Cy"), "status shows what is playing")
+    type_line("stop")
+    type_line("frobnicate")
+    check(said('Unknown command "frobnicate"'), "unknown command is reported")
+    check(master.alive and not master.crash, "master still running", master.crash)
+end
 
 print("\n[integration] master without a monitor (UI on its own screen)")
 do

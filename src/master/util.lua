@@ -79,6 +79,13 @@ function U.log(fmt, ...)
     os.queueEvent("jb_log")
 end
 
+-- Command output on the master's screen: a log line without a timestamp, in a colour.
+function U.out(text, colour)
+    table.insert(U.logs, { text = tostring(text), colour = colour })
+    if #U.logs > 200 then table.remove(U.logs, 1) end
+    os.queueEvent("jb_log")
+end
+
 -- Wake every task that waits on state changes.
 function U.changed(what)
     os.queueEvent("jb_changed", what or "")

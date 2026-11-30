@@ -10,6 +10,7 @@ local Ch = require("master.changer")
 local N = require("master.net")
 local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
+local Shuf = require("master.shuffle")
 
 local P = {}
 P.queue = {}            -- { {id=song_id, auto=bool}, ... }
@@ -46,6 +47,7 @@ end
 
 function P.init(config)
     cfg = config
+    Shuf.load()
     P.volume = cfg.volume
     P.autoplay = cfg.autoplay
     local st = U.load_table(STATE_PATH)
@@ -149,19 +151,20 @@ local function take_next()
     while #P.queue > 0 do
         local e = table.remove(P.queue, 1)
         local song = L.by_id[e.id]
+        if e.auto then Shuf.advance(e.id) end
         if song then
             if P.repeat_mode == "all" then P.queue[#P.queue + 1] = { id = e.id } end
             return song, true
         end
     end
-    if P.autoplay then return L.random(), false end
+    if P.autoplay then return Shuf.next(P.current and P.current.id), false end
     return nil
 end
 
 -- Make sure the queue shows what autoplay will pick next, and preload its floppy.
 local function plan_ahead()
     if P.autoplay and #P.queue == 0 and P.repeat_mode ~= "one" then
-        local r = L.random()
+        local r = Shuf.peek(P.current and P.current.id)
         if r then P.queue[1] = { id = r.id, auto = true } end
     end
     local nxt = P.up_next()
@@ -402,7 +405,7 @@ function P.clear_queue()
 end
 
 function P.shuffle_queue()
-    U.shuffle(P.queue)
+    Shuf.queue(P.queue)
     plan_ahead()
     P.save()
     changed()
@@ -416,7 +419,7 @@ end
 
 function P.toggle_shuffle()
     P.shuffle = not P.shuffle
-    if P.shuffle then U.shuffle(P.queue) end
+    if P.shuffle then Shuf.queue(P.queue) end
     plan_ahead()
     P.save()
     changed()
