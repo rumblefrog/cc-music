@@ -71,10 +71,121 @@ function Canvas:button(x, y, w, h, label, fg, bg, fn)
     if fn then self:region(x, y, w, h, fn) end
 end
 
+--- Set one cell to an exact character (a one-byte string) and colours.
+function Canvas:cell(x, y, ch, fg, bg)
+    if x < 1 or x > self.w or y < 1 or y > self.h then return end
+    self.ch[y][x] = ch
+    self.fg[y][x] = HEX[fg]
+    self.bg[y][x] = HEX[bg]
+end
+
+--- A 2x3 "teletext" cell: bits 1 TL, 2 TR, 4 ML, 8 MR, 16 BL, 32 BR are drawn in `on`, the rest in `off`.
+function Canvas:sub(x, y, bits, on, off)
+    if bits >= 32 then bits, on, off = 63 - bits, off, on end
+    self:cell(x, y, string.char(128 + bits), on, off)
+end
+
+--- A filled rectangle with its corner sub-pixels cut away, which reads as rounded on a monitor.
+-- `under` is the colour behind the shape.
+function Canvas:pill(x, y, w, h, bg, under)
+    self:fill(x, y, w, h, bg)
+    if w < 2 then return end
+    if h == 1 then
+        return -- one-row shapes are too thin to round without looking jagged
+    else
+        self:sub(x, y, 63 - 1, bg, under)
+        self:sub(x + w - 1, y, 63 - 2, bg, under)
+        self:sub(x, y + h - 1, 63 - 16, bg, under)
+        self:sub(x + w - 1, y + h - 1, 63 - 32, bg, under)
+    end
+end
+
+--- A thin horizontal line through the middle of a row (one sub-pixel high).
+function Canvas:hline(x, y, w, fg, bg, bits)
+    for xx = x, x + w - 1 do self:sub(xx, y, bits or 12, fg, bg) end
+end
+
+--- Large text: each font pixel becomes one sub-pixel, so glyphs are 3 rows tall. Returns the width in cells.
+function Canvas:big(x, y, s, fg, bg, font)
+    local first, rows, data = font.first, font.rows, font.data
+    -- Lay the string out as a sub-pixel bitmap with proportional spacing.
+    local cols = {}
+    for i = 1, #s do
+        local c = s:byte(i)
+        if c == 32 then
+            cols[#cols + 1] = 0; cols[#cols + 1] = 0; cols[#cols + 1] = 0
+        else
+            local base = (c - first) * rows
+            local masks, lo, hi = {}, 7, -1
+            for r = 1, rows do
+                local m = data:byte(base + r) - 48
+                masks[r] = m
+                for b = 0, 5 do
+                    if math.floor(m / 2 ^ b) % 2 == 1 then
+                        if b < lo then lo = b end
+                        if b > hi then hi = b end
+                    end
+                end
+            end
+            for b = lo, hi do
+                local col = 0
+                for r = 1, rows do
+                    if math.floor(masks[r] / 2 ^ b) % 2 == 1 then col = col + 2 ^ (r - 1) end
+                end
+                cols[#cols + 1] = col
+            end
+            cols[#cols + 1] = 0
+        end
+    end
+    local cw = math.ceil(#cols / 2)
+    local function px(cx, r) local col = cols[cx]; return col and math.floor(col / 2 ^ r) % 2 == 1 end
+    for cy = 0, math.ceil(rows / 3) - 1 do
+        for cx = 0, cw - 1 do
+            local bits = 0
+            local l, rgt = cx * 2 + 1, cx * 2 + 2
+            for k = 0, 2 do
+                local r = cy * 3 + k
+                if px(l, r) then bits = bits + 2 ^ (k * 2) end
+                if px(rgt, r) then bits = bits + 2 ^ (k * 2 + 1) end
+            end
+            self:sub(x + cx, y + cy, bits, fg, bg)
+        end
+    end
+    return cw
+end
+
+--- Recolour the cells inside a rectangle (x1, y1)..(x2, y2).
+function Canvas:recolour_rect(x1, y1, x2, y2, fg_map, bg_map)
+    local f2, b2 = {}, {}
+    for k, v in pairs(fg_map) do f2[HEX[k]] = HEX[v] end
+    for k, v in pairs(bg_map) do b2[HEX[k]] = HEX[v] end
+    for y = math.max(1, y1), math.min(self.h, y2) do
+        local f, g = self.fg[y], self.bg[y]
+        for x = math.max(1, x1), math.min(self.w, x2) do
+            f[x] = f2[f[x]] or f[x]
+            g[x] = b2[g[x]] or g[x]
+        end
+    end
+end
+
+--- Recolour everything drawn so far (used to dim the screen behind a sheet). map: colour -> colour.
+function Canvas:recolour(fg_map, bg_map)
+    local f2, b2 = {}, {}
+    for k, v in pairs(fg_map) do f2[HEX[k]] = HEX[v] end
+    for k, v in pairs(bg_map) do b2[HEX[k]] = HEX[v] end
+    for y = 1, self.h do
+        local f, g = self.fg[y], self.bg[y]
+        for x = 1, self.w do
+            f[x] = f2[f[x]] or f[x]
+            g[x] = b2[g[x]] or g[x]
+        end
+    end
+end
+
 function Canvas:hit(x, y)
     for i = #self.regions, 1, -1 do
         local r = self.regions[i]
-        if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return r[5], x - r[1] + 1, y - r[2] + 1 end
+        if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return r[5], x - r[1] + 1, y - r[2] + 1, r end
     end
 end
 

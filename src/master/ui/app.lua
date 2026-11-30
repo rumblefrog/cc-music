@@ -1,4 +1,10 @@
 -- Touch UI for the master's advanced monitor (also works on the computer's own screen with a mouse).
+--
+-- Design notes: a calm neutral palette (greys, one soft blue for things you can tap), rounded shapes,
+-- generous spacing and one job per screen region: a sidebar to move around, a large title, roomy
+-- two-line rows, and a now-playing bar. Every tap answers immediately: the touched control lights up
+-- before it acts, sheets slide up, the sidebar selection glides, screens fade in and notices pop up
+-- as a small capsule. Big monitors (70x30 characters and up) get this layout; small screens a compact one.
 local U = require("master.util")
 local L = require("master.library")
 local P = require("master.player")
@@ -6,6 +12,7 @@ local N = require("master.net")
 local Ch = require("master.changer")
 local I = require("master.ingest")
 local Canvas = require("master.ui.canvas")
+local BIG = require("master.ui.bigfont")
 
 local A = {}
 A.tab = "library"
@@ -18,22 +25,49 @@ A.actions = {}      -- callbacks provided by main: rescan(full), installer()
 
 local cv, target, target_name, cfg
 local C = colors
-local THEME = {
-    bg = C.black, panel = C.gray, bar = C.gray, text = C.white, dim = C.lightGray,
-    accent = C.cyan, accent2 = C.lightBlue, good = C.lime, bad = C.red, warn = C.orange,
-    row = C.black, row_alt = C.brown, sel = C.blue, button = C.gray, button_hot = C.cyan,
+
+-- Colour roles. The 16 palette slots are repurposed, so the names below don't match the slot names.
+local T = {
+    bg = C.black,        -- window background
+    side = C.gray,       -- sidebar and now-playing bar
+    raised = C.brown,    -- selected rows, segmented controls, keys, sheets
+    sep = C.cyan,        -- hairlines
+    faint = C.blue,      -- tertiary text, empty track
+    text = C.white,
+    dim = C.lightGray,   -- secondary text
+    accent = C.red,      -- soft blue: links and the song that is playing
+    good = C.green,
+    warn = C.orange,
+    danger = C.purple,
 }
+-- Muted artwork tones, so the list has some life without getting loud.
+local ART = { C.pink, C.magenta, C.lightBlue, C.yellow, C.lime }
+
+local PALETTE = {
+    [C.black] = 0x161618, [C.gray] = 0x1f1f22, [C.brown] = 0x2d2d31, [C.cyan] = 0x262629,
+    [C.blue] = 0x57575d, [C.white] = 0xf2f2f4, [C.lightGray] = 0x9a9aa1, [C.red] = 0x4da3ff,
+    [C.green] = 0x4cc477, [C.orange] = 0xe8a33d, [C.purple] = 0xff5a52,
+    [C.pink] = 0xb98a95, [C.magenta] = 0x998bb8, [C.lightBlue] = 0x7f9fb8, [C.yellow] = 0xb8a77f,
+    [C.lime] = 0x86a890,
+}
+
+-- Animation state (times are os.epoch milliseconds).
+local anim = {
+    until_t = 0,        -- keep redrawing quickly until this time
+    press = nil,        -- { rect, t }: the control that was just touched
+    pending = nil,      -- action to run once the press has shown
+    tab_t = 0,          -- when the current tab was opened (content fades in)
+    nav_from = nil,     -- sidebar highlight glides from this row
+    toast_t = 0,        -- when the current toast appeared
+}
+local PRESS_MS, ACT_DELAY, SHEET_MS, NAV_MS, FADE_MS, TOAST_IN = 260, 0.09, 240, 180, 160, 160
+
+local function animate(ms) anim.until_t = math.max(anim.until_t, U.epoch() + ms) end
+local function ease(t) t = U.clamp(t, 0, 1); return 1 - (1 - t) * (1 - t) end
 
 local function apply_palette(t)
     if not t.setPaletteColour then return end
-    t.setPaletteColour(C.black, 0x0f1419)
-    t.setPaletteColour(C.gray, 0x253040)
-    t.setPaletteColour(C.brown, 0x161d26) -- used as alternate row stripe
-    t.setPaletteColour(C.lightGray, 0x8b98a9)
-    t.setPaletteColour(C.cyan, 0x2fb8c8)
-    t.setPaletteColour(C.lightBlue, 0x7fd3ff)
-    t.setPaletteColour(C.blue, 0x1f5f8b)
-    t.setPaletteColour(C.lime, 0x6ee07a)
+    for c, rgb in pairs(PALETTE) do t.setPaletteColour(c, rgb) end
 end
 
 function A.init(config, tgt, name)
@@ -47,201 +81,502 @@ end
 
 function A.notify(msg, secs)
     A.toast, A.toast_until = msg, U.epoch() + (secs or 3) * 1000
+    anim.toast_t = U.epoch()
+    animate(TOAST_IN + 50)
 end
 
 ---------------------------------------------------------------------------
--- Layout helpers
+-- Helpers
 ---------------------------------------------------------------------------
+local function cut(s, n)
+    s = tostring(s or "")
+    if n <= 0 then return "" end
+    if #s > n then return n <= 1 and s:sub(1, n) or s:sub(1, n - 1) .. "\187" end
+    return s
+end
+
+local function art_colour(s)
+    local key = (s.album and s.album ~= "" and s.album) or s.artist or s.title or ""
+    local h = 0
+    for i = 1, #key do h = (h * 31 + key:byte(i)) % 65536 end
+    return ART[h % #ART + 1]
+end
+
+local function artist_of(s) return (s.artist and s.artist ~= "") and s.artist or "Unknown Artist" end
+
+local function status_text(with_toast)
+    if I.busy then return I.last or "Importing...", false end
+    if with_toast and A.toast and U.epoch() < A.toast_until then return A.toast, false end
+    if P.error then return P.error, true end
+    if Ch.status ~= "idle" then return Ch.status, false end
+    return nil
+end
+
 local function layout()
     local w, h = cv.w, cv.h
-    local compact = h < 30
-    local panel_h = compact and 4 or 8
+    if w >= 70 and h >= 30 then
+        local side = U.clamp(math.floor(w * 0.22), 16, 30)
+        local bar_h = 8
+        return {
+            wide = true, w = w, h = h, side = side,
+            x0 = side + 3, x1 = w - 4, index_x = w - 1,
+            bar = h - bar_h + 1, bottom = h - bar_h,
+            list_top = 7, row_h = 3,
+        }
+    end
     return {
-        w = w, h = h, compact = compact,
-        top = 3, bottom = h - panel_h, panel = h - panel_h + 1,
-        row_h = compact and 1 or 2, btn_h = compact and 1 or 3,
+        wide = false, w = w, h = h, side = 0, x0 = 2, x1 = w - 4, index_x = w - 1,
+        bar = h - 2, bottom = h - 4, list_top = 3, row_h = 1,
     }
 end
 
-local function song_line(s, width)
-    local dur = U.fmt_time(L.duration_ms(s))
-    local aw = math.floor(width * 0.35)
-    local tw = width - aw - #dur - 3
-    return U.fit(s.title, tw) .. " " .. U.fit(s.artist, aw) .. " " .. dur .. " "
-end
-
--- Scrollable list in the content area. items: array; draw_item(item, i, x, y, w, row_h, bg)
-local function draw_list(lay, key, y0, items, draw_item, on_tap)
-    local x, w = 1, lay.w - 6
-    local y1 = lay.bottom
-    local rows = math.max(1, math.floor((y1 - y0 + 1) / lay.row_h))
-    local total = #items
+-- Rows and paging for a list that starts at y0.
+local function pager(lay, key, y0, total)
+    local rows = math.max(1, math.floor((lay.bottom - y0 + 1) / lay.row_h))
     local first = U.clamp(A.scroll[key] or 1, 1, math.max(1, total - rows + 1))
     A.scroll[key] = first
-    for r = 0, rows - 1 do
-        local i = first + r
-        local y = y0 + r * lay.row_h
-        local bg = (r % 2 == 0) and THEME.row or THEME.row_alt
-        local item = items[i]
-        cv:fill(x, y, w, lay.row_h, bg)
-        if item then
-            draw_item(item, i, x, y, w, lay.row_h, bg)
-            cv:region(x, y, w, lay.row_h, function() on_tap(item, i) end)
-        end
-    end
-    -- Scroll buttons
-    local sx = lay.w - 4
-    local bh = math.min(3, math.floor((y1 - y0 + 1) / 3))
-    local function scroll_by(n) return function() A.scroll[key] = U.clamp(first + n, 1, math.max(1, total - rows + 1)) end end
-    cv:fill(sx - 1, y0, 6, y1 - y0 + 1, THEME.bg)
-    cv:button(sx, y0, 5, bh, "\30", THEME.text, THEME.button, scroll_by(-rows))
-    cv:button(sx, y1 - bh + 1, 5, bh, "\31", THEME.text, THEME.button, scroll_by(rows))
-    local pages = math.max(1, math.ceil(total / rows))
-    local page = math.floor((first - 1) / rows) + 1
-    local mid = math.floor((y0 + bh + y1 - bh) / 2)
-    cv:center(sx, mid, 5, ("%d"):format(page), THEME.dim)
-    cv:center(sx, mid + 1, 5, "/" .. pages, THEME.dim)
-    -- Tapping the track between the arrows scrolls by half a page.
-    cv:region(sx, y0 + bh, 5, mid - y0 - bh, scroll_by(-math.max(1, math.floor(rows / 2))))
-    cv:region(sx, mid + 2, 5, (y1 - bh) - (mid + 2) + 1, scroll_by(math.max(1, math.floor(rows / 2))))
-    return rows
+    return rows, first
 end
 
-local function draw_song_item(s, i, x, y, w, rh, bg)
+local function scroll_to(key, i) A.scroll[key] = math.max(1, i) end
+
+-- Page buttons ("^ 1 of 3 v") right-aligned on row y.
+local function draw_pager(lay, key, y, total, rows, first)
+    local pages = math.max(1, math.ceil(total / rows))
+    local page = math.floor((first - 1) / rows) + 1
+    if pages <= 1 then return end
+    local label = ("%d of %d"):format(page, pages)
+    local x = lay.x1 - 5
+    cv:pill(x, y, 6, 1, T.raised, T.bg)
+    cv:center(x, y, 6, "\31", page < pages and T.text or T.faint, T.raised)
+    cv:region(x, y, 6, 1, function() scroll_to(key, math.min(first + rows, math.max(1, total - rows + 1))) end)
+    x = x - #label - 2
+    cv:text(x + 1, y, label, T.dim, T.bg)
+    x = x - 6
+    cv:pill(x, y, 6, 1, T.raised, T.bg)
+    cv:center(x, y, 6, "\30", page > 1 and T.text or T.faint, T.raised)
+    cv:region(x, y, 6, 1, function() scroll_to(key, first - rows) end)
+    return x
+end
+
+local function tile(x, y, w, h, colour, under, glyph)
+    cv:pill(x, y, w, h, colour, under)
+    if glyph then cv:center(x, y + math.floor((h - 1) / 2), w, glyph, T.bg, colour) end
+end
+
+---------------------------------------------------------------------------
+-- Rows
+---------------------------------------------------------------------------
+-- A song row: artwork tile, title, artist, duration, hairline. Returns nothing; registers the tap.
+local function song_row(lay, s, x, y, w, on_tap, lead)
     local playing = P.current == s
-    local fg = playing and THEME.accent or THEME.text
-    if rh >= 2 then
-        cv:text(x + 1, y, U.fit((playing and "\16 " or "") .. s.title, w - 9), fg, bg)
-        cv:text(x + 1, y + 1, U.fit(s.artist ~= "" and s.artist or "Unknown artist", w - 9), THEME.dim, bg)
-        cv:text(x + w - 7, y, ("%6s"):format(U.fmt_time(L.duration_ms(s))), THEME.dim, bg)
+    if lay.wide then
+        local tx = x
+        if lead then
+            cv:text(x, y, lead, T.dim, T.bg)
+            tx = x + #lead + 1
+        end
+        tile(tx, y, 3, 2, playing and T.text or art_colour(s), T.bg, playing and "\14" or nil)
+        local dur = U.fmt_time(L.duration_ms(s))
+        local text_x = tx + 5
+        local tw = x + w - text_x - #dur - 2
+        cv:text(text_x, y, cut(s.title, tw), playing and T.accent or T.text, T.bg)
+        cv:text(text_x, y + 1, cut(artist_of(s), tw), T.dim, T.bg)
+        cv:text(x + w - #dur, y, dur, T.dim, T.bg)
+        cv:hline(text_x, y + 2, x + w - text_x, T.sep, T.bg)
+        cv:region(x, y, w, 3, on_tap)
     else
-        cv:text(x + 1, y, song_line(s, w - 1), fg, bg)
+        local dur = U.fmt_time(L.duration_ms(s))
+        local aw = math.floor(w * 0.35)
+        local tw = w - aw - #dur - 2
+        cv:text(x, y, cut((lead and (lead .. " ") or "") .. s.title, tw), playing and T.accent or T.text, T.bg)
+        cv:text(x + tw + 1, y, cut(artist_of(s), aw), T.dim, T.bg)
+        cv:text(x + w - #dur, y, dur, T.dim, T.bg)
+        cv:region(x, y, w, 1, on_tap)
+    end
+end
+
+local function open_sheet(song, qi)
+    A.popup = { song = song, qi = qi, t0 = U.epoch() }
+    animate(SHEET_MS + 50)
+end
+
+-- A list of songs from y0 down to the bottom of the content area.
+local function song_list(lay, key, y0, list, lead_fn, on_tap)
+    local rows, first = pager(lay, key, y0, #list)
+    for r = 0, rows - 1 do
+        local i = first + r
+        local s = list[i]
+        if not s then break end
+        local song, entry = s, nil
+        if type(s) == "table" and s.song then song, entry = s.song, s end
+        song_row(lay, song, lay.x0, y0 + r * lay.row_h, lay.x1 - lay.x0 + 1,
+            function() on_tap(song, i, entry) end, lead_fn and lead_fn(i, entry))
+    end
+    return rows, first
+end
+
+---------------------------------------------------------------------------
+-- Header (large title + subtitle row)
+---------------------------------------------------------------------------
+local function header(lay, title, subtitle)
+    if lay.wide then
+        cv:big(lay.x0, 2, title, T.text, T.bg, BIG)
+        if subtitle then cv:text(lay.x0, 5, subtitle, T.dim, T.bg) end
+        return 5
+    end
+    if subtitle then cv:text(2, 2, cut(subtitle, lay.w - 2), T.dim, T.bg) end
+    return 2
+end
+
+-- Text links in the accent colour, laid out left to right from x on row y. Returns the next free x.
+local function links(x, y, items, bg)
+    for _, it in ipairs(items) do
+        cv:text(x, y, it[1], it.colour or T.accent, bg or T.bg)
+        cv:region(x - 1, y, #it[1] + 2, 1, it[2])
+        x = x + #it[1] + 3
+    end
+    return x
+end
+
+-- Segmented control, right-aligned so that it ends at x1.
+local function segmented(x1, y, items, selected, under)
+    local w = 0
+    for _, it in ipairs(items) do w = w + #it[1] + 4 end
+    local x = x1 - w + 1
+    cv:pill(x, y, w, 1, T.raised, under)
+    for _, it in ipairs(items) do
+        local iw = #it[1] + 4
+        if it[2] == selected then cv:pill(x, y, iw, 1, T.faint, T.raised) end
+        cv:center(x, y, iw, it[1], T.text, it[2] == selected and T.faint or T.raised)
+        cv:region(x, y, iw, 1, it[3])
+        x = x + iw
     end
 end
 
 ---------------------------------------------------------------------------
 -- Views
 ---------------------------------------------------------------------------
-local function open_song_popup(song, qi)
-    A.popup = { song = song, qi = qi }
-end
-
 local function view_library(lay)
     local list = L.sorted(A.sort)
-    local y = 2
-    cv:fill(1, y, lay.w, 1, THEME.bg)
-    cv:text(2, y, "Sort:", THEME.dim)
-    cv:button(8, y, 7, 1, "Title", THEME.text, A.sort == "title" and THEME.sel or THEME.button,
-        function() A.sort = "title"; A.scroll.library = 1 end)
-    cv:button(16, y, 8, 1, "Artist", THEME.text, A.sort == "artist" and THEME.sel or THEME.button,
-        function() A.sort = "artist"; A.scroll.library = 1 end)
     local nd = 0
     for _ in pairs(L.disks) do nd = nd + 1 end
-    local info = ("%d songs on %d floppies"):format(#L.songs, nd)
-    local bx = lay.w - 22
-    cv:text(26, y, U.fit(info, math.max(0, bx - 27)), THEME.dim)
-    cv:button(bx, y, 10, 1, "Scan new", THEME.text, THEME.button, function()
-        A.notify("Scanning for new floppies..."); A.actions.rescan(false) end)
-    cv:button(bx + 11, y, 11, 1, "Full scan", THEME.text, THEME.button, function()
-        A.notify("Re-reading every floppy..."); A.actions.rescan(true) end)
-
-    local y0 = 3
-    if not lay.compact and lay.w >= 60 then
-        -- A-Z jump bar
-        local letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        local cw = math.max(2, math.floor((lay.w - 6) / #letters))
-        cv:fill(1, 3, lay.w, 1, THEME.bg)
-        for i = 1, #letters do
-            local ch = letters:sub(i, i)
-            local x = 1 + (i - 1) * cw
-            cv:button(x, 3, cw - 1, 1, ch, THEME.accent2, THEME.panel, function()
-                A.scroll.library = L.jump_index(list, ch)
-            end)
-        end
-        y0 = 5
+    local y = header(lay, "Library", ("%d songs on %d floppies"):format(#L.songs, nd))
+    local function set_sort(m) return function() A.sort = m; A.scroll.library = 1 end end
+    local scan_new = function() A.notify("Scanning for new floppies..."); A.actions.rescan(false) end
+    local scan_all = function() A.notify("Re-reading every floppy..."); A.actions.rescan(true) end
+    if lay.wide then
+        segmented(lay.x1, 3, { { "Title", "title", set_sort("title") }, { "Artist", "artist", set_sort("artist") } },
+            A.sort, T.bg)
+    else
+        links(lay.w - 20, 2, { { "Scan", scan_new }, { "Full", scan_all } })
     end
     if #list == 0 then
-        cv:center(1, y0 + 2, lay.w, "No songs yet.", THEME.dim)
-        cv:center(1, y0 + 4, lay.w, "Put song floppies in the storage chests and tap \"Scan new\",", THEME.dim)
-        cv:center(1, y0 + 5, lay.w, "or drop .dfpwm files onto the master computer's screen.", THEME.dim)
+        local cy = math.floor((lay.list_top + lay.bottom) / 2) - 1
+        local cx, cw = lay.x0, lay.x1 - lay.x0 + 1
+        cv:center(cx, cy, cw, "No Songs Yet", T.text)
+        cv:center(cx, cy + 2, cw, "Put song floppies in the storage chests", T.dim)
+        cv:center(cx, cy + 3, cw, "and tap Scan new, or drop .dfpwm files", T.dim)
+        cv:center(cx, cy + 4, cw, "onto the master computer's screen.", T.dim)
         return
     end
-    draw_list(lay, "library", y0, list, draw_song_item, function(s) open_song_popup(s) end)
+    local rows, first = song_list(lay, "library", lay.list_top, list, nil, function(s) open_sheet(s) end)
+    if lay.wide then
+        draw_pager(lay, "library", y, #list, rows, first)
+        -- A-Z index down the right edge, like the side index in Apple's lists.
+        local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        local avail = lay.bottom - lay.list_top + 1
+        local step = avail >= #letters and 1 or 2
+        local n = 0
+        for i = 1, #letters, step do
+            local ch = letters:sub(i, i)
+            local yy = lay.list_top + n
+            if yy > lay.bottom then break end
+            cv:text(lay.index_x, yy, ch, T.dim, T.bg)
+            cv:region(lay.index_x - 1, yy, 3, 1, function() A.scroll.library = L.jump_index(list, ch) end)
+            n = n + 1
+        end
+    else
+        local _, _ = rows, first
+    end
 end
 
 local KEYS = { "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-&." }
 
-local function view_search(lay)
-    local y = 2
-    cv:fill(1, y, lay.w, 1, THEME.bg)
-    cv:text(2, y, "Search:", THEME.dim)
-    cv:fill(10, y, lay.w - 30, 1, THEME.panel)
-    cv:text(11, y, U.fit(A.query .. "_", lay.w - 32), THEME.text, THEME.panel)
-    cv:button(lay.w - 19, y, 6, 1, "\27", THEME.text, THEME.button, function()
-        A.query = A.query:sub(1, -2); A.scroll.search = 1 end)
-    cv:button(lay.w - 12, y, 8, 1, "Clear", THEME.text, THEME.button, function()
-        A.query = ""; A.scroll.search = 1 end)
-
-    -- On-screen keyboard
-    local kh = lay.compact and 1 or 2
-    local kw = U.clamp(math.floor((lay.w - 8) / 13) - 1, 2, 7)
-    local y0 = 4
-    for r, row in ipairs(KEYS) do
-        local ky = y0 + (r - 1) * (kh + (lay.compact and 0 or 1))
-        local kx = 2 + (r - 1)
+-- On-screen keyboard from row ky0. on_key gets a character, " " for space or "\8" for delete.
+-- opts.numeric: digits, minus, space and delete. opts.shift: a Shift key (opts.caps = it's on), and the
+-- letter keys show the case they type. Returns the last row used.
+local function keyboard(lay, x0, fw, ky0, on_key, opts)
+    opts = opts or {}
+    local kh, gap = 1, lay.wide and 1 or 0
+    local kw = U.clamp(math.floor((fw - 3) / 10) - 1, 2, 7)
+    local function key(x, yy, w, label, fn, fg, bg)
+        bg = bg or T.raised
+        cv:pill(x, yy, w, kh, bg, T.bg)
+        cv:center(x, yy, w, label, fg or T.text, bg)
+        cv:region(x, yy, w, kh, fn)
+    end
+    local rows = opts.numeric and { KEYS[1] } or KEYS
+    local last_y = ky0
+    for r, row in ipairs(rows) do
+        local ky = ky0 + (r - 1) * (kh + gap)
+        local kx = x0 + (r - 1)
         for i = 1, #row do
             local ch = row:sub(i, i)
-            cv:button(kx + (i - 1) * (kw + 1), ky, kw, kh, ch, THEME.text, THEME.button, function()
-                A.query = A.query .. ch:lower(); A.scroll.search = 1 end)
+            local out = opts.caps and ch or ch:lower()
+            key(kx + (i - 1) * (kw + 1), ky, kw, opts.shift and out or ch, function() on_key(out) end)
         end
-        if r == #KEYS then
-            local sx = kx + #row * (kw + 1)
-            cv:button(sx, ky, kw * 2 + 1, kh, "Space", THEME.text, THEME.button, function()
-                A.query = A.query .. " "; A.scroll.search = 1 end)
-        end
+        last_y = ky
     end
-    local list_top = y0 + #KEYS * (kh + (lay.compact and 0 or 1)) + 1
+    local ky = last_y + kh + gap
+    local sw = (kw + 1) * 5 - 1
+    local sx = x0 + 3 + (kw + 1) * 2
+    local lw = kw * 2 + 1
+    if opts.numeric then
+        key(sx - lw - 1, ky, lw, "-", function() on_key("-") end)
+    elseif opts.shift then
+        key(sx - lw - 1, ky, lw, "shift", function() on_key("\14") end, opts.caps and T.bg or T.dim,
+            opts.caps and T.text or T.raised)
+    end
+    key(sx, ky, sw, "space", function() on_key(" ") end, T.dim)
+    key(sx + sw + 1, ky, lw, "\27", function() on_key("\8") end)
+    return ky
+end
+
+-- A one-row text field with a cursor.
+local function field(x, y, w, text, placeholder)
+    cv:pill(x, y, w, 1, T.raised, T.bg)
+    if text == "" and placeholder then cv:text(x + 2, y, cut(placeholder, w - 4), T.dim, T.raised)
+    else cv:text(x + 2, y, cut(text, w - 5) .. "_", T.text, T.raised) end
+end
+
+local function view_search(lay)
     local results = L.search(A.query)
-    cv:text(2, list_top - 1, ("%d results"):format(#results), THEME.dim)
-    if list_top <= lay.bottom then
-        draw_list(lay, "search", list_top, results, draw_song_item, function(s) open_song_popup(s) end)
+    header(lay, "Search", nil)
+    local x0, x1 = lay.x0, lay.x1
+    local fy = lay.wide and 6 or 2
+    local fw = x1 - x0 + 1
+    field(x0, fy, fw, A.query, "Songs, artists, albums")
+    if A.query ~= "" then
+        cv:text(x1 - 9, fy, "\215 Clear", T.dim, T.raised)
+        cv:region(x1 - 10, fy, 11, 1, function() A.query = ""; A.scroll.search = 1 end)
     end
+    local last_y = keyboard(lay, x0, fw, fy + 2, function(ch)
+        if ch == "\8" then A.query = A.query:sub(1, -2) else A.query = A.query .. ch end
+        A.scroll.search = 1
+    end)
+    local list_top = last_y + 2
+    if lay.wide then
+        cv:text(x0, list_top, A.query == "" and "All Songs" or ("%d results"):format(#results), T.text, T.bg)
+        list_top = list_top + 2
+    else
+        cv:text(x0, list_top - 1, ("%d results"):format(#results), T.dim, T.bg)
+    end
+    if list_top > lay.bottom then return end
+    local rows, first = song_list(lay, "search", list_top, results, nil, function(s) open_sheet(s) end)
+    if lay.wide then draw_pager(lay, "search", list_top - 2, #results, rows, first) end
 end
 
 local function view_queue(lay)
-    local y = 2
-    cv:fill(1, y, lay.w, 1, THEME.bg)
-    local nxt = P.up_next()
-    cv:text(2, y, ("%d in queue"):format(#P.queue), THEME.dim)
-    cv:button(16, y, 9, 1, "Shuffle", THEME.text, THEME.button, function() P.shuffle_queue() end)
-    cv:button(26, y, 7, 1, "Clear", THEME.text, THEME.button, function() P.clear_queue() end)
-    if nxt then cv:text(35, y, U.fit("Up next: " .. nxt.title, lay.w - 36), THEME.accent2) end
+    local sub = #P.queue == 1 and "1 song" or ("%d songs"):format(#P.queue)
+    local y = header(lay, "Up Next", sub)
+    if lay.wide then
+        local on = P.autoplay
+        local label = on and "Autoplay On" or "Autoplay Off"
+        local w = #label + 4
+        local ax = lay.x1 - w + 1
+        cv:pill(ax, 3, w, 1, on and T.text or T.raised, T.bg)
+        cv:center(ax, 3, w, label, on and T.bg or T.dim, on and T.text or T.raised)
+        cv:region(ax, 3, w, 1, P.toggle_autoplay)
+        links(lay.x0 + #sub + 3, y, { { "Shuffle", P.shuffle_queue }, { "Clear", P.clear_queue } })
+    else
+        links(lay.w - 24, 2, { { "Shuffle", P.shuffle_queue }, { "Clear", P.clear_queue } })
+    end
     if #P.queue == 0 then
-        cv:center(1, 6, lay.w, "The queue is empty.", THEME.dim)
-        cv:center(1, 7, lay.w, P.autoplay and "Autoplay will pick random songs." or "Pick songs in Library or Search.", THEME.dim)
+        local cy = math.floor((lay.list_top + lay.bottom) / 2) - 1
+        local cx, cw = lay.x0, lay.x1 - lay.x0 + 1
+        cv:center(cx, cy, cw, "Nothing Up Next", T.text)
+        cv:center(cx, cy + 2, cw, P.autoplay and "Autoplay will keep the music going." or
+            "Pick songs in Library or Search.", T.dim)
         return
     end
-    draw_list(lay, "queue", 3, P.queue, function(e, i, x, yy, w, rh, bg)
+    local items = {}
+    for i, e in ipairs(P.queue) do
         local s = L.by_id[e.id]
-        if not s then return end
-        cv:text(x + 1, yy, ("%3d"):format(i), THEME.dim, bg)
-        local label = s.title .. (e.auto and "  (autoplay)" or "")
-        if rh >= 2 then
-            cv:text(x + 5, yy, U.fit(label, w - 14), THEME.text, bg)
-            cv:text(x + 5, yy + 1, U.fit(s.artist, w - 14), THEME.dim, bg)
-            cv:text(x + w - 7, yy, ("%6s"):format(U.fmt_time(L.duration_ms(s))), THEME.dim, bg)
+        items[#items + 1] = { song = s or { title = "?", artist = "", bytes = 0 }, auto = e.auto, qi = i }
+    end
+    local rows, first = song_list(lay, "queue", lay.list_top, items,
+        function(i) return ("%2d"):format(i) end,
+        function(s, i) if L.by_id[s.id or ""] then open_sheet(s, i) end end)
+    if lay.wide then draw_pager(lay, "queue", y, #items, rows, first) end
+end
+
+---------------------------------------------------------------------------
+-- Speakers: list, detail screen, rename / location editor
+---------------------------------------------------------------------------
+local function open_page(fn)
+    return function()
+        fn()
+        anim.tab_t = U.epoch()
+        animate(FADE_MS + 50)
+    end
+end
+
+local function ago(t)
+    if not t or t <= 0 then return "not since the master started" end
+    local s = math.floor((U.epoch() - t) / 1000)
+    if s < 10 then return "just now" end
+    if s < 60 then return s .. " s ago" end
+    if s < 3600 then return math.floor(s / 60) .. " min ago" end
+    return math.floor(s / 3600) .. " h ago"
+end
+
+local function fmt_pos(p) return ("%d, %d, %d"):format(p[1], p[2], p[3]) end
+
+local function draw_editor(lay)
+    local e = A.edit
+    local s = N.speakers[e.id]
+    if not s then A.edit = nil; return end
+    local x0, x1 = lay.x0, lay.x1
+    local fw = x1 - x0 + 1
+    local rename = e.kind == "rename"
+    local sub
+    if rename then sub = "New name for " .. (s.label or ("#" .. s.id))
+    else
+        local p, src = N.position(s)
+        sub = (p and src == "gps") and ("GPS says " .. fmt_pos(p) .. ". A typed position is used only without GPS.")
+            or "Block position of the speaker computer (F3), e.g. 120 64 -340"
+    end
+    header(lay, rename and "Rename" or "Location", cut(sub, fw))
+    local fy = lay.wide and 7 or 3
+    field(x0, fy, fw, e.text, rename and "Name" or "x y z")
+    local last_y = keyboard(lay, x0, fw, fy + 2, function(ch)
+        if ch == "\8" then e.text = e.text:sub(1, -2)
+        elseif ch == "\14" then e.caps = not e.caps
+        elseif #e.text < (rename and 32 or 24) then e.text = e.text .. ch end
+    end, { numeric = not rename, shift = rename, caps = e.caps })
+    -- Cancel / (Clear) / Save
+    local by = last_y + 2
+    local bh = lay.wide and 3 or 1
+    local buttons = { { "Cancel", function() A.edit = nil end } }
+    if not rename and s.manual_pos then
+        buttons[#buttons + 1] = { "Clear", function() N.set_location(s.id, nil); A.edit = nil; A.notify("Location cleared") end }
+    end
+    buttons[#buttons + 1] = { "Save", function()
+        if rename then
+            local name = e.text:gsub("^%s+", ""):gsub("%s+$", "")
+            if name == "" then A.notify("Type a name first"); return end
+            N.rename(s.id, name)
+            A.notify("Renamed to " .. name)
         else
-            cv:text(x + 5, yy, song_line({ title = label, artist = s.artist, bytes = s.bytes }, w - 5), THEME.text, bg)
+            local x, y, z = e.text:match("^%s*(%-?%d+)[%s,]+(%-?%d+)[%s,]+(%-?%d+)%s*$")
+            if not x then A.notify("Type three numbers: x y z"); return end
+            N.set_location(s.id, tonumber(x), tonumber(y), tonumber(z))
+            A.notify("Location saved")
         end
-    end, function(e, i)
-        local s = L.by_id[e.id]
-        if s then open_song_popup(s, i) end
-    end)
+        A.edit = nil
+    end, true }
+    local bw = math.min(16, math.floor((fw - (#buttons - 1)) / #buttons))
+    local bx = x1 - (#buttons * (bw + 1) - 1) + 1
+    for _, b in ipairs(buttons) do
+        local primary = b[3]
+        cv:pill(bx, by, bw, bh, primary and T.text or T.raised, T.bg)
+        cv:center(bx, by + math.floor((bh - 1) / 2), bw, b[1], primary and T.bg or T.text, primary and T.text or T.raised)
+        cv:region(bx, by, bw, bh, b[2])
+        bx = bx + bw + 1
+    end
+end
+
+local function view_speaker_detail(lay, s)
+    local on = N.online(s)
+    local gain = N.gains[s.id] or 1
+    local muted = gain <= 0
+    local x0, x1 = lay.x0, lay.x1
+    local w = x1 - x0 + 1
+    local state = on and ((s.state == "playing") and "Playing" or "Idle") or "Offline"
+    local name = s.label or ("speaker-" .. s.id)
+    if lay.wide then
+        cv:big(x0, 2, cut(name, math.floor((w - 20) / 3)), T.text, T.bg, BIG)
+        local back = "\171 All Speakers"
+        local bw = #back + 4
+        cv:pill(x1 - bw + 1, 3, bw, 1, T.raised, T.bg)
+        cv:center(x1 - bw + 1, 3, bw, back, T.text, T.raised)
+        cv:region(x1 - bw + 1, 2, bw, 3, open_page(function() A.detail = nil end))
+        cv:text(x0, 5, ("Computer #%d  \183  "):format(s.id), T.dim, T.bg)
+        cv:text(x0 + #("Computer #%d  \183  "):format(s.id), 5, state, on and T.good or T.dim, T.bg)
+    else
+        cv:text(2, 2, cut(name .. "  #" .. s.id .. "  " .. state, lay.w - 14), T.text, T.bg)
+        links(lay.w - 8, 2, { { "Back", function() A.detail = nil end } })
+    end
+
+    local p, src = N.position(s)
+    local loc = p and (fmt_pos(p) .. (src == "gps" and "  (GPS)" or "  (set by hand)")) or "Unknown - tap to set"
+    local dist = (on and s.dist) and (("%d blocks from the master"):format(math.floor(s.dist + 0.5))) or "Unknown"
+    local build = "Build " .. tostring(s.build or "?") .. (s.build == N.speaker_build and "  \183  up to date" or "  \183  update pending")
+    local rows = {
+        { "Location", loc, open_page(function() A.edit = { kind = "loc", id = s.id, text = p and (("%d %d %d"):format(p[1], p[2], p[3])) or "" } end), not p },
+        { "Distance", dist },
+        { "Speakers", ("%d attached"):format(s.nspk or 0) },
+        { "Last seen", on and "just now" or ago(s.seen) },
+        { "Software", build },
+        { "Volume", nil },
+    }
+    local top = lay.wide and 7 or 3
+    local pitch = lay.wide and 2 or 1
+    local card_h = #rows * pitch + (lay.wide and 1 or 0)
+    if lay.wide then cv:pill(x0, top, w, card_h, T.side, T.bg) end
+    local cbg = lay.wide and T.side or T.bg
+    for i, r in ipairs(rows) do
+        local y = top + (lay.wide and 1 or 0) + (i - 1) * pitch
+        cv:text(x0 + 2, y, r[1], T.text, cbg)
+        if r[2] then
+            local v = cut(r[2], w - 18)
+            cv:text(x1 - 2 - #v - (r[3] and 2 or 0), y, v, r[4] and T.accent or T.dim, cbg)
+        end
+        if r[3] then
+            cv:text(x1 - 2, y, "\16", T.faint, cbg)
+            cv:region(x0, y, w, 1, r[3])
+        end
+        if r[1] == "Volume" then
+            local vx = x1 - 15
+            cv:text(vx, y, "-", T.text, cbg)
+            cv:center(vx + 2, y, 9, muted and "Muted" or ("%d%%"):format(math.floor(gain * 100 + 0.5)), T.dim, cbg)
+            cv:text(vx + 12, y, "+", T.text, cbg)
+            cv:region(vx - 2, y, 4, 1, function() N.set_gain(s.id, gain - 0.1) end)
+            cv:region(vx + 10, y, 5, 1, function() N.set_gain(s.id, gain + 0.1) end)
+        end
+        if lay.wide and i < #rows then cv:hline(x0 + 2, y + 1, w - 3, T.raised, cbg) end
+    end
+
+    -- Actions
+    local by = top + card_h + (lay.wide and 2 or 1)
+    local bh = lay.wide and 3 or 1
+    local acts = {
+        { "Rename", open_page(function() A.edit = { kind = "rename", id = s.id, text = s.label or "" } end) },
+        { muted and "Unmute" or "Mute", function() N.set_gain(s.id, muted and 1 or 0) end },
+        { "Update", function() N.update(s.id); A.notify("Sent the latest speaker program") end },
+        { "Forget", function() N.forget(s.id); A.detail = nil; A.notify("Forgot " .. name) end, true },
+    }
+    local bw = math.floor((w - (#acts - 1)) / #acts)
+    for i, a in ipairs(acts) do
+        local bx = x0 + (i - 1) * (bw + 1)
+        cv:pill(bx, by, bw, bh, T.raised, T.bg)
+        cv:center(bx, by + math.floor((bh - 1) / 2), bw, a[1], a[3] and T.danger or T.text, T.raised)
+        cv:region(bx, by, bw, bh, a[2])
+    end
+    if not p and lay.wide and by + bh + 1 <= lay.bottom then
+        cv:text(x0, by + bh + 1, cut("No GPS fix. Boot 4+ computers from a GPS disk to locate speakers", w), T.faint, T.bg)
+        cv:text(x0, by + bh + 2, cut("automatically, or tap Location to type the position.", w), T.faint, T.bg)
+    end
 end
 
 local function view_speakers(lay)
-    local y = 2
-    cv:fill(1, y, lay.w, 1, THEME.bg)
+    if A.edit then return draw_editor(lay) end
+    if A.detail then
+        local s = N.speakers[A.detail]
+        if s then return view_speaker_detail(lay, s) end
+        A.detail = nil
+    end
     local list = {}
     for _, s in pairs(N.speakers) do list[#list + 1] = s end
     table.sort(list, function(a, b)
@@ -249,199 +584,420 @@ local function view_speakers(lay)
         if oa ~= ob then return oa end
         return a.id < b.id
     end)
-    cv:text(2, y, ("%d online / %d known"):format(N.online_count(), #list), THEME.dim)
-    cv:button(24, y, 14, 1, "Update all", THEME.text, THEME.button, function()
-        N.update("*"); A.notify("Sent speaker update to everyone") end)
-    cv:button(39, y, 9, 1, "Resync", THEME.text, THEME.button, function()
-        P.cmd("resync"); A.notify("Re-syncing all speakers") end)
-    cv:button(49, y, 16, 1, "Installer disk", THEME.text, THEME.button, function()
-        local ok, msg = A.actions.installer(); A.notify(msg, 6) end)
+    local sub = ("%d of %d online"):format(N.online_count(), #list)
+    local y = header(lay, "Speakers", sub)
+    local acts = {
+        { "Resync", function() P.cmd("resync"); A.notify("Re-syncing all speakers") end },
+        { "Update", function() N.update("*"); A.notify("Sent speaker update to everyone") end },
+        { "Installer", function() local _, msg = A.actions.installer(); A.notify(msg, 6) end },
+        { "GPS disk", function() local _, msg = A.actions.gps_disk(); A.notify(msg, 6) end },
+    }
+    if lay.wide then links(lay.x0 + #sub + 3, y, acts) else links(lay.w - 30, 2, { acts[1], acts[3] }) end
     if #list == 0 then
-        cv:center(1, 6, lay.w, "No speakers have checked in yet.", THEME.dim)
-        cv:center(1, 8, lay.w, "Speaker computers announce themselves every 5 seconds.", THEME.dim)
-        cv:center(1, 9, lay.w, "Make sure they have an ender modem and the same key.", THEME.dim)
+        local cy = math.floor((lay.list_top + lay.bottom) / 2) - 1
+        local cx, cw = lay.x0, lay.x1 - lay.x0 + 1
+        cv:center(cx, cy, cw, "No Speakers Yet", T.text)
+        cv:center(cx, cy + 2, cw, "Speaker computers announce themselves every 5 seconds.", T.dim)
+        cv:center(cx, cy + 3, cw, "Make sure they have an ender modem and the same key.", T.dim)
         return
     end
-    local lay2 = { w = lay.w, h = lay.h, bottom = lay.bottom, row_h = 1 }
-    draw_list(lay2, "speakers", 4, list, function(s, i, x, yy, w, rh, bg)
+    local rows, first = pager(lay, "speakers", lay.list_top, #list)
+    local x, w = lay.x0, lay.x1 - lay.x0 + 1
+    for r = 0, rows - 1 do
+        local s = list[first + r]
+        if not s then break end
+        local yy = lay.list_top + r * lay.row_h
         local on = N.online(s)
-        cv:text(x + 1, yy, "\7", on and THEME.good or THEME.bad, bg)
         local gain = N.gains[s.id] or 1
-        local line = ("%-18s #%-5d %-8s %d spk  %3d%%"):format(
-            U.fit(s.label or "?", 18), s.id, on and (s.state or "?") or "offline",
-            s.nspk or 0, math.floor(gain * 100 + 0.5))
-        if s.build ~= N.speaker_build then line = line .. "  old build " .. tostring(s.build) end
-        cv:text(x + 3, yy, U.fit(line, w - 22), on and THEME.text or THEME.dim, bg)
-        local bx = x + w - 18
-        cv:button(bx, yy, 4, 1, "-", THEME.text, THEME.button, function() N.set_gain(s.id, gain - 0.1) end)
-        cv:button(bx + 5, yy, 4, 1, "+", THEME.text, THEME.button, function() N.set_gain(s.id, gain + 0.1) end)
-        cv:button(bx + 10, yy, 7, 1, on and "mute" or "forget", THEME.text, THEME.button, function()
+        local muted = gain <= 0
+        local detail = ("%s  \183  %d speaker%s"):format(on and (s.state or "?") or "offline",
+            s.nspk or 0, (s.nspk or 0) == 1 and "" or "s")
+        local p = N.position(s)
+        if p then detail = detail .. "  \183  " .. fmt_pos(p) end
+        if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
+        local bx = x + w - 26
+        local open = open_page(function() A.detail = s.id end)
+        if lay.wide then
+            tile(x, yy, 3, 2, on and T.good or T.raised, T.bg)
+            local name = cut(s.label or "?", bx - x - 14)
+            cv:text(x + 5, yy, name, on and T.text or T.dim, T.bg)
+            cv:text(x + 7 + #name, yy, "#" .. s.id, T.faint, T.bg)
+            cv:text(x + 5, yy + 1, cut(detail, w - 8), T.dim, T.bg)
+            cv:text(x + w - 1, yy + 1, "\16", T.faint, T.bg)
+            cv:hline(x + 5, yy + 2, w - 5, T.sep, T.bg)
+            cv:region(x, yy, w, 3, open)
+        else
+            cv:text(x, yy, "\7", on and T.good or T.faint, T.bg)
+            cv:text(x + 2, yy, cut((s.label or "?") .. "  " .. detail, bx - x - 3), on and T.text or T.dim, T.bg)
+            cv:region(x, yy, bx - x - 1, 1, open)
+        end
+        -- Volume stepper and mute / forget
+        cv:pill(bx, yy, 13, 1, T.raised, T.bg)
+        cv:text(bx + 1, yy, "-", T.text, T.raised)
+        cv:center(bx + 3, yy, 7, ("%d%%"):format(math.floor(gain * 100 + 0.5)), muted and T.dim or T.text, T.raised)
+        cv:text(bx + 11, yy, "+", T.text, T.raised)
+        cv:region(bx, yy, 4, 1, function() N.set_gain(s.id, gain - 0.1) end)
+        cv:region(bx + 9, yy, 4, 1, function() N.set_gain(s.id, gain + 0.1) end)
+        local label = on and (muted and "Unmute" or "Mute") or "Forget"
+        local mx = bx + 15
+        cv:pill(mx, yy, 10, 1, muted and T.text or T.raised, T.bg)
+        cv:center(mx, yy, 10, label, muted and T.bg or T.text, muted and T.text or T.raised)
+        cv:region(mx, yy, 10, 1, function()
             if on then N.set_gain(s.id, gain > 0 and 0 or 1) else N.forget(s.id) end
         end)
-    end, function() end)
+    end
+    if lay.wide then draw_pager(lay, "speakers", y, #list, rows, first) end
 end
 
-local function draw_popup(lay)
+---------------------------------------------------------------------------
+-- Action sheet
+---------------------------------------------------------------------------
+local function draw_sheet(lay)
     local p = A.popup
     local s = p.song
-    local h = lay.compact and 5 or 9
-    local y = math.max(3, lay.bottom - h + 1)
-    cv:fill(1, y, lay.w, h, THEME.panel)
-    cv:fill(1, y, lay.w, 1, THEME.accent)
-    cv:text(2, y, U.fit(s.title .. (s.artist ~= "" and ("  -  " .. s.artist) or ""), lay.w - 4), C.black, THEME.accent)
-    local meta = ("%s   %s   floppy %s"):format(U.fmt_time(L.duration_ms(s)), s.album or "", s.disk or "?")
-    cv:text(2, y + 1, U.fit(meta, lay.w - 4), THEME.dim, THEME.panel)
-    local bh = lay.compact and 1 or 3
-    local by = y + (lay.compact and 3 or 4)
-    local buttons
+    local acts
     if p.qi then
-        buttons = {
-            { "\16 Play now", function() P.cmd("play_queue_index", p.qi) end },
-            { "Move to top", function() P.move(p.qi, 1) end },
-            { "Remove", function() P.remove(p.qi) end },
-            { "Cancel", function() end },
+        acts = {
+            { "Play Now", function() P.cmd("play_queue_index", p.qi) end },
+            { "Move to Top", function() P.move(p.qi, 1) end },
+            { "Remove from Up Next", function() P.remove(p.qi) end, true },
         }
     else
-        buttons = {
-            { "\16 Play now", function() P.cmd("play", s) end },
-            { "Play next", function() P.enqueue(s, true); A.notify("Playing next: " .. s.title) end },
-            { "+ Queue", function() P.enqueue(s); A.notify("Queued: " .. s.title) end },
-            { "Cancel", function() end },
+        acts = {
+            { "Play Now", function() P.cmd("play", s) end },
+            { "Play Next", function() P.enqueue(s, true); A.notify("Playing next: " .. s.title) end },
+            { "Add to Up Next", function() P.enqueue(s); A.notify("Added to Up Next: " .. s.title) end },
         }
     end
-    local bw = math.floor((lay.w - 2 - (#buttons - 1)) / #buttons)
-    for i, b in ipairs(buttons) do
-        local bx = 2 + (i - 1) * (bw + 1)
-        cv:button(bx, by, bw, bh, b[1], i == 1 and C.black or THEME.text, i == 1 and THEME.accent or THEME.button,
-            function() A.popup = nil; b[2]() end)
+    -- Dim everything behind the sheet.
+    local fg_dim = { [T.text] = T.faint, [T.accent] = T.faint, [T.good] = T.faint, [T.warn] = T.faint,
+        [T.dim] = T.raised, [T.faint] = T.raised, [T.sep] = T.side, [T.bg] = T.bg, [T.side] = T.bg, [T.raised] = T.side }
+    local bg_dim = { [T.side] = T.bg, [T.raised] = T.side, [T.text] = T.faint, [T.accent] = T.raised,
+        [T.good] = T.raised, [T.faint] = T.raised }
+    for _, c in ipairs(ART) do fg_dim[c] = T.raised; bg_dim[c] = T.raised end
+    cv:recolour(fg_dim, bg_dim)
+    -- Tapping outside the sheet closes it.
+    cv:region(1, 1, lay.w, lay.h, function() A.popup = nil end)
+
+    local function act(fn) return function() A.popup = nil; fn() end end
+    if not lay.wide then
+        local h = #acts + 3
+        local y = math.max(1, lay.h - h)
+        y = y + math.floor((h + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+        cv:fill(1, y, lay.w, h, T.raised)
+        cv:text(2, y, cut(s.title .. "  -  " .. artist_of(s), lay.w - 2), T.text, T.raised)
+        for i, a in ipairs(acts) do
+            cv:text(3, y + i, a[1], a[3] and T.danger or T.text, T.raised)
+            cv:region(1, y + i, lay.w, 1, act(a[2]))
+        end
+        cv:text(3, y + #acts + 1, "Cancel", T.text, T.raised)
+        cv:region(1, y + #acts + 1, lay.w, 1, function() A.popup = nil end)
+        return
     end
-    -- Swallow taps elsewhere in the popup, close it when tapping outside.
-    cv:region(1, 1, lay.w, lay.bottom, function() A.popup = nil end)
-    for i = 1, #buttons do
-        local bx = 2 + (i - 1) * (bw + 1)
-        local fn = buttons[i][2]
-        cv:region(bx, by, bw, bh, function() A.popup = nil; fn() end)
+
+    local w = U.clamp(math.floor(lay.w * 0.45), 30, 46)
+    local h = 4 + #acts * 3
+    local total = h + 1 + 3
+    local x = math.floor((lay.w - w) / 2) + 1
+    local y = math.max(2, math.floor((lay.h - total) / 2) + 1)
+    -- Slide up from the bottom edge when it opens.
+    y = y + math.floor((lay.h - y + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+    cv:pill(x, y, w, h, T.raised, T.bg)
+    cv:region(x, y, w, h, function() end)
+    -- Song header
+    tile(x + 2, y + 1, 3, 2, art_colour(s), T.raised)
+    cv:text(x + 7, y + 1, cut(s.title, w - 9), T.text, T.raised)
+    local meta = artist_of(s) .. "  \183  " .. U.fmt_time(L.duration_ms(s))
+    cv:text(x + 7, y + 2, cut(meta, w - 9), T.dim, T.raised)
+    for i, a in ipairs(acts) do
+        local ay = y + 4 + (i - 1) * 3
+        cv:hline(x, ay - 1, w, T.faint, T.raised, 48)
+        cv:center(x, ay + 1, w, a[1], a[3] and T.danger or T.text, T.raised)
+        cv:region(x, ay, w, 3, act(a[2]))
     end
+    local cy = y + h + 1
+    cv:pill(x, cy, w, 3, T.raised, T.bg)
+    cv:center(x, cy + 1, w, "Cancel", T.accent, T.raised)
+    cv:region(x, cy, w, 3, function() A.popup = nil end)
 end
 
-local function draw_panel(lay)
-    local y = lay.panel
-    cv:fill(1, y, lay.w, lay.h - y + 1, THEME.panel)
+---------------------------------------------------------------------------
+-- Now-playing bar
+---------------------------------------------------------------------------
+local function draw_bar(lay)
+    local y = lay.bar
+    local w = lay.w
+    cv:fill(1, y, w, lay.h - y + 1, T.side)
     local s = P.current
     local pos, dur = P.position(), P.duration()
     local state = P.state
-
-    -- Title
-    local title = s and s.title or (state == "stopped" and "Nothing playing" or "...")
-    local artist = s and s.artist or ""
-    if lay.compact then
-        cv:text(2, y, U.fit(title .. (artist ~= "" and ("  -  " .. artist) or ""), lay.w - 12), THEME.text, THEME.panel)
-    else
-        cv:text(2, y + 1, U.fit(title, lay.w - 20), THEME.text, THEME.panel)
-        cv:text(2, y + 2, U.fit(artist, lay.w - 20), THEME.dim, THEME.panel)
-    end
-    local st_text = ({ playing = "PLAYING", paused = "PAUSED", loading = "LOADING", stopped = "STOPPED" })[state] or state
-    local st_col = ({ playing = THEME.good, paused = THEME.warn, loading = THEME.accent2 })[state] or THEME.dim
-    cv:text(lay.w - #st_text - 1, lay.compact and y or y + 1, st_text, st_col, THEME.panel)
-
-    -- Progress bar
-    local py = lay.compact and y + 1 or y + 3
-    local tl, tr = U.fmt_time(pos), U.fmt_time(dur)
-    local bx = #tl + 3
-    local bw = lay.w - bx - #tr - 2
-    cv:text(2, py, tl, THEME.text, THEME.panel)
-    cv:text(lay.w - #tr, py, tr, THEME.text, THEME.panel)
-    local filled = dur > 0 and math.floor(bw * pos / dur + 0.5) or 0
-    cv:fill(bx, py, bw, 1, THEME.bg)
-    cv:fill(bx, py, filled, 1, THEME.accent)
-    if bw > 0 then
-        cv:region(bx, py, bw, 1, function(rx) if dur > 0 then P.cmd("seek", (rx - 1) / bw * dur) end end)
-    end
-
-    -- Buttons
-    local by = lay.compact and y + 2 or y + 5
-    local bh = lay.btn_h
     local playing = state == "playing" or state == "loading"
-    local rep = ({ off = "Repeat", all = "Rep: all", one = "Rep: one" })[P.repeat_mode]
-    local buttons = {
-        { "\17\17", function() P.cmd("prev") end },
-        { "-10s", function() P.cmd("skip", -10000) end },
-        { playing and "|| Pause" or "\16 Play", function() P.cmd("toggle") end, true },
-        { "+10s", function() P.cmd("skip", 10000) end },
-        { "\16\16", function() P.cmd("next") end },
-        { "Shuffle", P.toggle_shuffle, P.shuffle },
-        { rep, P.cycle_repeat, P.repeat_mode ~= "off" },
-        { "Auto", P.toggle_autoplay, P.autoplay },
-        { "Vol -", function() P.set_volume(P.volume - 0.25) end },
-        { ("%d%%"):format(math.floor(P.volume / 3 * 100 + 0.5)), function() end },
-        { "Vol +", function() P.set_volume(P.volume + 0.25) end },
-    }
-    local gap = 1
-    local avail = lay.w - 2 - gap * (#buttons - 1)
-    local need = 0
-    for _, b in ipairs(buttons) do need = need + #b[1] + 2 end
-    local extra = math.floor((avail - need) / #buttons)
-    local x = 2
-    for i, b in ipairs(buttons) do
-        local w = math.max(2, #b[1] + 2 + extra)
-        if i == #buttons then w = math.max(2, lay.w - x) end
-        local hot = b[3]
-        cv:button(x, by, w, bh, b[1], hot and C.black or THEME.text, hot and THEME.accent or THEME.button, b[2])
-        x = x + w + gap
+
+    local title = s and s.title or "Not Playing"
+    local sub = s and artist_of(s) or ""
+    if state == "loading" then sub = "Loading..." end
+
+    local seek = function(rx, bw) if dur > 0 then P.cmd("seek", (rx - 1) / bw * dur) end end
+    local function track(x, yy, bw, frac, fg, rest, fn)
+        local filled = math.floor(bw * frac + 0.5)
+        cv:hline(x, yy, bw, rest, T.side)
+        if filled > 0 then cv:hline(x, yy, filled, fg, T.side) end
+        if fn then cv:region(x, yy, bw, 1, function(rx) fn(rx, bw) end) end
+    end
+
+    if not lay.wide then
+        cv:text(2, y, cut(title .. (sub ~= "" and ("  -  " .. sub) or ""), w - 3), s and T.text or T.dim, T.side)
+        local tl, tr = U.fmt_time(pos), "-" .. U.fmt_time(math.max(0, dur - pos))
+        cv:text(2, y + 1, tl, T.dim, T.side)
+        cv:text(w - #tr, y + 1, tr, T.dim, T.side)
+        local bx, bw = #tl + 3, w - #tl - #tr - 4
+        track(bx, y + 1, bw, dur > 0 and pos / dur or 0, T.text, T.faint, seek)
+        local btn = {
+            { "\17\17", function() P.cmd("prev") end },
+            { playing and "||" or "\16", function() P.cmd("toggle") end, true },
+            { "\16\16", function() P.cmd("next") end },
+            { "Shuffle", P.toggle_shuffle, P.shuffle },
+            { ({ off = "Repeat", all = "Rep all", one = "Rep one" })[P.repeat_mode], P.cycle_repeat, P.repeat_mode ~= "off" },
+            { "-", function() P.set_volume(P.volume - 0.25) end },
+            { "+", function() P.set_volume(P.volume + 0.25) end },
+        }
+        local x = 2
+        for _, b in ipairs(btn) do
+            local bw2 = #b[1] + 2
+            local hot = b[3]
+            cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
+            x = x + bw2 + 1
+        end
+        return
+    end
+
+    -- Artwork + title
+    local art_x = 3
+    tile(art_x, y + 1, 6, 4, s and art_colour(s) or T.raised, T.side, "\14")
+    local cx = math.floor(w / 2) + 1
+    local prev_x = cx - 4 - 9
+    local tx = art_x + 8
+    local tw = prev_x - tx - 2
+    cv:text(tx, y + 2, cut(title, tw), s and T.text or T.dim, T.side)
+    cv:text(tx, y + 3, cut(sub, tw), T.dim, T.side)
+
+    -- Transport: previous, play/pause, next
+    local pw = 9
+    local px = cx - math.floor(pw / 2)
+    cv:pill(px, y + 1, pw, 3, T.text, T.side)
+    cv:center(px, y + 2, pw, playing and "||" or "\16", T.bg, T.text)
+    cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
+    cv:center(px - 9, y + 2, 7, "\17\17", T.text, T.side)
+    cv:region(px - 9, y + 1, 7, 3, function() P.cmd("prev") end)
+    cv:center(px + pw + 2, y + 2, 7, "\16\16", T.text, T.side)
+    cv:region(px + pw + 2, y + 1, 7, 3, function() P.cmd("next") end)
+
+    -- Progress under the transport
+    local tl, tr = U.fmt_time(pos), "-" .. U.fmt_time(math.max(0, dur - pos))
+    local bw = 2 * math.floor(w * 0.18)
+    local bx = cx - math.floor(bw / 2)
+    local py = y + 5
+    cv:text(bx - #tl - 1, py, tl, T.dim, T.side)
+    cv:text(bx + bw + 1, py, tr, T.dim, T.side)
+    track(bx, py, bw, dur > 0 and U.clamp(pos / dur, 0, 1) or 0, T.text, T.faint, seek)
+
+    -- Shuffle / repeat toggles and volume on the right
+    local rx = w - 1
+    local rep = ({ off = "Repeat", all = "Repeat All", one = "Repeat One" })[P.repeat_mode]
+    local function toggle(x, label, on, fn, bw2)
+        cv:pill(x, y + 2, bw2, 1, on and T.text or T.raised, T.side)
+        cv:center(x, y + 2, bw2, label, on and T.bg or T.dim, on and T.text or T.raised)
+        cv:region(x, y + 1, bw2, 3, fn)
+    end
+    local rep_w = 12
+    toggle(rx - rep_w + 1, rep, P.repeat_mode ~= "off", P.cycle_repeat, rep_w)
+    toggle(rx - rep_w - 10, "Shuffle", P.shuffle, P.toggle_shuffle, 9)
+    local vw = 12
+    local vx = rx - vw - 1
+    cv:text(vx - 2, py, "-", T.dim, T.side)
+    cv:region(vx - 3, py, 3, 1, function() P.set_volume(P.volume - 0.25) end)
+    track(vx, py, vw, P.volume / 3, T.dim, T.faint, function(r, bw2) P.set_volume(3 * r / bw2) end)
+    cv:text(vx + vw + 1, py, "+", T.dim, T.side)
+    cv:region(vx + vw, py, 3, 1, function() P.set_volume(P.volume + 0.25) end)
+end
+
+---------------------------------------------------------------------------
+-- Sidebar (wide) / tab strip (compact)
+---------------------------------------------------------------------------
+local TABS = {
+    { "library", "Library" },
+    { "search", "Search" },
+    { "queue", "Up Next" },
+    { "speakers", "Speakers" },
+}
+
+local function tab_count(id)
+    if id == "queue" then return #P.queue > 0 and tostring(#P.queue) or nil end
+    if id == "speakers" then return tostring(N.online_count()) end
+end
+
+local function select_tab(id)
+    return function()
+        if A.tab ~= id then
+            for i, t in ipairs(TABS) do if t[1] == A.tab then anim.nav_from = 3 + (i - 1) * 3 + 1 end end
+            A.tab = id
+            anim.tab_t = U.epoch()
+            animate(math.max(NAV_MS, FADE_MS) + 50)
+        end
+        A.popup = nil
+        A.detail, A.edit = nil, nil
     end
 end
 
-local function draw_top(lay)
-    cv:fill(1, 1, lay.w, 1, THEME.bar)
-    cv:text(2, 1, "\14 " .. (cfg.title or "Jukebox"), THEME.accent, THEME.bar)
-    local tabs = {
-        { "library", "Library" },
-        { "search", "Search" },
-        { "queue", ("Queue (%d)"):format(#P.queue) },
-        { "speakers", ("Speakers (%d)"):format(N.online_count()) },
-    }
-    local x = #(cfg.title or "Jukebox") + 6
-    for _, t in ipairs(tabs) do
-        local w = #t[2] + 2
-        local active = A.tab == t[1]
-        cv:button(x, 1, w, 1, t[2], active and C.black or THEME.text, active and THEME.accent or THEME.bar, function()
-            A.tab = t[1]; A.popup = nil
-        end)
-        x = x + w + 1
+local function draw_nav(lay)
+    if not lay.wide then
+        cv:fill(1, 1, lay.w, 1, T.side)
+        local x = 2
+        for _, t in ipairs(TABS) do
+            local n = tab_count(t[1])
+            local label = t[2] .. (n and (" " .. n) or "")
+            local active = A.tab == t[1]
+            cv:text(x, 1, label, active and T.accent or T.dim, T.side)
+            cv:region(x - 1, 1, #label + 2, 1, select_tab(t[1]))
+            x = x + #label + 3
+        end
+        local st, bad = status_text(true)
+        if st and lay.w - x > 4 then
+            local str = cut(st, lay.w - x - 1)
+            cv:text(lay.w - #str, 1, str, bad and T.warn or T.dim, T.side)
+        end
+        return
     end
-    -- Right side status
-    local status
-    if I.busy then status = I.last or "Importing..."
-    elseif A.toast and U.epoch() < A.toast_until then status = A.toast
-    elseif P.error then status = "! " .. P.error
-    elseif Ch.status ~= "idle" then status = Ch.status
-    else status = os.date and os.date("%H:%M") or "" end
-    local room = lay.w - x - 1
-    if room > 3 then
-        local s = U.fit(status, room)
-        cv:text(lay.w - #s, 1, s, P.error and THEME.warn or THEME.dim, THEME.bar)
+    local sw = lay.side
+    cv:fill(1, 1, sw, lay.bar - 1, T.side)
+    cv:text(3, 2, "\14", T.dim, T.side)
+    cv:text(5, 2, cut(cfg.title or "Jukebox", sw - 6), T.text, T.side)
+    -- Selection highlight, gliding from the previous tab when it changes.
+    local function item_y(i) return 3 + (i - 1) * 3 + 1 end
+    local sel_i = 1
+    for i, t in ipairs(TABS) do if t[1] == A.tab then sel_i = i end end
+    local hy = item_y(sel_i)
+    if anim.nav_from then
+        local k = ease((U.epoch() - anim.tab_t) / NAV_MS)
+        hy = math.floor(anim.nav_from + (hy - anim.nav_from) * k + 0.5)
+        if k >= 1 then anim.nav_from = nil end
+    end
+    cv:pill(2, hy, sw - 2, 3, T.raised, T.side)
+    for i, t in ipairs(TABS) do
+        local y = item_y(i)
+        local active = A.tab == t[1]
+        local bg = T.side
+        for r = 0, 2 do if y + r >= hy and y + r <= hy + 2 then bg = T.raised end end
+        cv:text(4, y + 1, t[2], active and T.text or T.dim, bg)
+        local n = tab_count(t[1])
+        if n then cv:text(sw - 1 - #n, y + 1, n, T.dim, bg) end
+        cv:region(1, y, sw, 3, select_tab(t[1]))
+    end
+    -- Library maintenance
+    local fy = 3 + #TABS * 3 + 3
+    cv:text(3, fy, "Floppies", T.dim, T.side)
+    local function side_link(yy, label, fn)
+        cv:text(4, yy, label, T.accent, T.side)
+        cv:region(1, yy, sw, 1, fn)
+    end
+    side_link(fy + 2, "Scan new", function() A.notify("Scanning for new floppies..."); A.actions.rescan(false) end)
+    side_link(fy + 4, "Full scan", function() A.notify("Re-reading every floppy..."); A.actions.rescan(true) end)
+    -- Status at the bottom of the sidebar
+    local st, bad = status_text()
+    local y = lay.bar - 3
+    if st then
+        local a, b = st:sub(1, sw - 4), st:sub(sw - 3)
+        if #b > 0 then
+            local cutat = a:match("^.*() ")
+            if cutat and cutat > 4 then a, b = st:sub(1, cutat - 1), st:sub(cutat + 1) end
+        end
+        cv:text(3, y, cut(a, sw - 4), bad and T.warn or T.dim, T.side)
+        cv:text(3, y + 1, cut(b, sw - 4), bad and T.warn or T.dim, T.side)
+    elseif os.date then
+        cv:text(3, y + 1, os.date("%H:%M"), T.faint, T.side)
     end
 end
+
+---------------------------------------------------------------------------
+-- Frame
+---------------------------------------------------------------------------
+-- Notices pop up as a capsule just above the now-playing bar, rising out from behind it.
+local function draw_toast(lay)
+    if not lay.wide or not A.toast then return end
+    local now = U.epoch()
+    if now >= A.toast_until then return end
+    local msg = cut(A.toast, lay.x1 - lay.x0 - 6)
+    local w = #msg + 6
+    local x = lay.x0 + math.floor((lay.x1 - lay.x0 + 1 - w) / 2)
+    local rise = ease((now - anim.toast_t) / TOAST_IN)
+    local y = lay.bar - math.floor(3 * rise + 0.5)
+    local fading = A.toast_until - now < 400
+    cv:pill(x, y, w, 3, fading and T.side or T.raised, T.bg)
+    cv:center(x, y + 1, w, msg, fading and T.dim or T.text, fading and T.side or T.raised)
+end
+
+-- Touch feedback: the touched control lights up, then settles back over PRESS_MS.
+local LIGHT1 = { [T.bg] = T.raised, [T.side] = T.raised, [T.raised] = T.faint, [T.text] = T.dim }
+local LIGHT2 = { [T.bg] = T.side, [T.side] = T.raised, [T.raised] = T.faint }
+local function draw_press()
+    local p = anim.press
+    if not p then return end
+    local age = U.epoch() - p.t
+    if age >= PRESS_MS then anim.press = nil; return end
+    local r = p.rect
+    cv:recolour_rect(r[1], r[2], r[3], r[4], {}, age < PRESS_MS / 2 and LIGHT1 or LIGHT2)
+end
+
+-- New screens fade in: for the first moment everything in the content area is drawn dimmer.
+local FADE = { [T.text] = T.dim, [T.dim] = T.faint, [T.accent] = T.faint }
+for _, c in ipairs(ART) do FADE[c] = T.raised end
 
 function A.draw()
     if not cv then return end
-    cv:clear(THEME.bg)
+    cv:clear(T.bg)
     local lay = layout()
-    draw_top(lay)
     if A.tab == "library" then view_library(lay)
     elseif A.tab == "search" then view_search(lay)
     elseif A.tab == "queue" then view_queue(lay)
     elseif A.tab == "speakers" then view_speakers(lay) end
-    if A.popup then draw_popup(lay) end
-    draw_panel(lay)
+    if U.epoch() - anim.tab_t < FADE_MS then
+        local bgmap = {}
+        for _, c in ipairs(ART) do bgmap[c] = T.raised end
+        cv:recolour_rect(lay.side + 1, 1, lay.w, lay.bottom, FADE, bgmap)
+    end
+    draw_toast(lay)
+    draw_nav(lay)
+    draw_bar(lay)
+    if A.popup then draw_sheet(lay) end
+    draw_press()
     cv:flush()
 end
 
+local function run(fn, rx, ry)
+    local ok, err = pcall(fn, rx, ry)
+    if not ok then U.log("UI error: %s", tostring(err)) end
+end
+
+-- Run the action of the last touch. If it opened a sheet or another screen, the press highlight is done.
+local function run_pending()
+    local p = anim.pending
+    if not p then return end
+    anim.pending = nil
+    local popup, tab = A.popup, A.tab
+    run(p[1], p[2], p[3])
+    if A.popup ~= popup or A.tab ~= tab then anim.press = nil end
+end
+
+local act_timer
+--- A touch lights up the control at once; its action runs a moment later so the press is visible.
 function A.touch(x, y)
-    local fn, rx, ry = cv:hit(x, y)
+    run_pending()
+    local fn, rx, ry, r = cv:hit(x, y)
     if fn then
-        local ok, err = pcall(fn, rx, ry)
-        if not ok then U.log("UI error: %s", tostring(err)) end
+        anim.press = { rect = r, t = U.epoch() }
+        anim.pending = { fn, rx, ry }
+        animate(PRESS_MS + 50)
+        act_timer = os.startTimer(ACT_DELAY)
     end
     A.draw()
 end
@@ -449,10 +1005,19 @@ end
 function A.task()
     A.draw()
     local tick = os.startTimer(0.5)
+    local fast = false
     local pending = false
     while true do
+        -- Redraw every 50 ms while something is animating, otherwise twice a second.
+        local want_fast = U.epoch() < anim.until_t
+        if want_fast and not fast then tick = os.startTimer(0.05) end
+        fast = want_fast
         local ev, a, b, c = os.pullEvent()
-        if ev == "monitor_touch" and a == target_name then
+        if ev == "timer" and a == act_timer then
+            act_timer = nil
+            run_pending()
+            A.draw()
+        elseif ev == "monitor_touch" and a == target_name then
             A.touch(b, c)
         elseif ev == "mouse_click" and target_name == "term" then
             A.touch(b, c)
@@ -470,7 +1035,7 @@ function A.task()
             A.draw()
         elseif ev == "timer" and a == tick then
             A.draw()
-            tick = os.startTimer(0.5)
+            tick = os.startTimer(U.epoch() < anim.until_t and 0.05 or 0.5)
         end
     end
 end
