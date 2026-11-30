@@ -1,0 +1,91 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.2 lua5.4
+      - name: Tests (Lua 5.2, same dialect as CC:Tweaked)
+        run: lua5.2 tests/run.lua
+
+  # Builds the generic, keyless jukebox.lua and speaker.lua. The repository is public, so CI never
+  # sees or bakes in anyone's key: everything it produces is safe to publish. A keyless master keeps
+  # the key it already has in /jukebox/secret (or makes one on first boot), so these files work as
+  # drop-in updates for a master that was first installed from a keyed build/ file.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Build (keyless)
+        id: build
+        run: |
+          lua5.4 tools/build.lua --no-secret | tee build.log
+          echo "speaker_build=$(sed -n 's/.*(build \([0-9a-f]*\)).*/\1/p' build.log)" >> "$GITHUB_OUTPUT"
+          (cd dist && sha256sum jukebox.lua speaker.lua > SHA256SUMS)
+      - name: Fail if dist/ was not rebuilt before committing
+        run: git diff --exit-code dist/jukebox.lua dist/speaker.lua
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc-music-${{ github.sha }}
+          path: |
+            dist/jukebox.lua
+            dist/speaker.lua
+            dist/SHA256SUMS
+          if-no-files-found: error
+    outputs:
+      speaker_build: ${{ steps.build.outputs.speaker_build }}
+
+  # Every push to main refreshes one rolling "latest" release, so the newest files are always at
+  #   https://github.com/<owner>/<repo>/releases/latest/download/jukebox.lua
+  #   https://github.com/<owner>/<repo>/releases/latest/download/speaker.lua
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc-music-${{ github.sha }}
+          path: out
+      - name: Publish the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPEAKER_BUILD: ${{ needs.build.outputs.speaker_build }}
+        run: |
+          short="${GITHUB_SHA::7}"
+          cat > notes.md <<'NOTES'
+          Built automatically from @SHA@ on @DATE@. Speaker build `@BUILD@`.
+
+          These are the generic builds **without a key**, safe to share:
+
+          - `jukebox.lua`: the master. On a master that already ran, it keeps its existing key, so
+            this is a drop-in update. On a fresh master it makes a new key (press `K` to show it).
+          - `speaker.lua`: a speaker. It asks for the key on first boot. Easier: use an installer
+            floppy from the master (`I`). Existing speakers update over the air; you don't need this file for them.
+
+          Want the key baked in so new speakers need no setup? Run `lua tools/build.lua` locally and
+          upload `build/jukebox.lua` and `build/speaker.lua` instead (see docs/jukebox.md).
+          NOTES
+          sed -i -e "s/@SHA@/${GITHUB_SHA}/" -e "s/@DATE@/$(date -u '+%Y-%m-%d %H:%M UTC')/" \
+            -e "s/@BUILD@/${SPEAKER_BUILD}/" notes.md
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "Latest build (${short})" --notes-file notes.md --latest
+            gh release upload latest out/jukebox.lua out/speaker.lua out/SHA256SUMS --clobber
+          else
+            gh release create latest out/jukebox.lua out/speaker.lua out/SHA256SUMS \
+              --title "Latest build (${short})" --notes-file notes.md --latest
+          fi

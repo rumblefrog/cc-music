@@ -24,3 +24,7 @@ Quick start:
 lua tools/build.lua          # writes build/jukebox.lua and build/speaker.lua with your key baked in
 lua5.2 tests/run.lua         # optional: run the test suite
 ```
+
+No Lua? Grab the keyless builds from the
+[latest release](https://github.com/rumblefrog/cc-music/releases/latest), rebuilt by GitHub Actions on
+every push to `main`.
