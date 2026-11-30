@@ -183,6 +183,8 @@ whatever it is late by, so all speakers start the same sample on the same server
 CC:Tweaked's speaker buffering keeps them locked together. The next song is scheduled for the exact
 millisecond the previous one ends, so playback is gapless. A speaker that boots mid-song (new install,
 or a player walking into its chunk) receives the next chunk, waits for its slot and comes in aligned.
+Each chunk also carries the DFPWM decoder's state at its first sample, so that late speaker decodes
+exactly the same samples as the speakers that heard the song from the start.
 
 **Security.** Every message is signed with HMAC-SHA256 using a key only your master and speakers
 know. Speakers drop anything with a bad signature, an old sequence number, or a timestamp more than

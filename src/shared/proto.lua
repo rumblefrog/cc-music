@@ -21,7 +21,8 @@ P.SAMPLES_PER_MS = 48
 P.MAX_SKEW = 15000      -- messages older/newer than this (ms) are rejected
 
 -- Message kinds
-P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100        payload = dfpwm
+P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100|dec     payload = dfpwm
+                   --   dec = DFPWM decoder state at the start of the chunk (see shared.dfpwm)
 P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
 P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
 P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source

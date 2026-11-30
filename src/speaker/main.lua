@@ -6,6 +6,7 @@
 -- The master can push a new version of this file over the air (signed), so it rarely needs touching.
 
 local proto = require("shared.proto")
+local dfpwm = require("shared.dfpwm")
 
 local BUILD = "@@SPEAKER_BUILD@@"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
@@ -16,47 +17,6 @@ local MASTER_TIMEOUT_MS = 15000
 
 local epoch = function() return os.epoch("utc") end
 local floor = math.floor
-
----------------------------------------------------------------------------
--- DFPWM decoder (identical output to cc.audio.dfpwm, inlined for speed)
----------------------------------------------------------------------------
-local BITS = {}
-for b = 0, 255 do
-    local x = b
-    for j = 1, 8 do BITS[b * 8 + j] = x % 2 == 1; x = (x - x % 2) / 2 end
-end
-
-local function make_decoder()
-    local charge, strength, pbit = 0, 0, false
-    local lpc, pcharge, pbit2 = 0, 0, false
-    local byte = string.byte
-    return function(input)
-        local out, n = {}, 0
-        for i = 1, #input do
-            local base = byte(input, i) * 8
-            for j = 1, 8 do
-                local bit = BITS[base + j]
-                local target = bit and 127 or -128
-                local nc = charge + floor((strength * (target - charge) + 512) / 1024)
-                if nc == charge and nc ~= target then nc = nc + (bit and 1 or -1) end
-                if bit == pbit then
-                    if strength ~= 1023 then strength = strength + 1 end
-                elseif strength ~= 0 then
-                    strength = strength - 1
-                end
-                if strength < 8 then strength = 8 end
-                charge, pbit = nc, bit
-                local aj = nc
-                if bit ~= pbit2 then aj = floor((nc + pcharge + 1) / 2) end
-                pcharge, pbit2 = nc, bit
-                lpc = lpc + floor(((aj - lpc) * 140 + 128) / 256)
-                n = n + 1
-                out[n] = lpc
-            end
-        end
-        return out
-    end
-end
 
 ---------------------------------------------------------------------------
 -- Setup: key, modem, speakers
@@ -146,6 +106,13 @@ local function trim(pcm, n)
     return out
 end
 
+local function pad(pcm, n)
+    local out = {}
+    for i = 1, n do out[i] = 0 end
+    for i = 1, #pcm do out[n + i] = pcm[i] end
+    return out
+end
+
 local function schedule(at)
     local delay = (at - epoch()) / 1000
     if delay < 0 then delay = 0 end
@@ -159,10 +126,11 @@ local function prepare(c, now)
         if c.play_at > now + 25 then schedule(c.play_at); return "wait" end
         local late = now - c.play_at
         if late >= c.dur - 20 then return "drop" end
-        if late > 10 then
-            local n = floor(late * proto.SAMPLES_PER_MS)
-            c.pcm = trim(c.pcm, n); c.dur = c.dur - n / proto.SAMPLES_PER_MS
-        end
+        -- Line up to the sample: trim what we're late by, or lead with a moment of silence when the
+        -- slot is a little ahead (a song chained after another can start mid-tick).
+        local n = floor(late * proto.SAMPLES_PER_MS + 0.5)
+        if n > 0 then c.pcm = trim(c.pcm, n) elseif n < 0 then c.pcm = pad(c.pcm, -n) end
+        c.dur = #c.pcm / proto.SAMPLES_PER_MS
         c.start_at = now
     else
         local drift = expected_end - c.play_at
@@ -253,7 +221,11 @@ local function handle(msg)
     if kind == proto.AUDIO then
         local stream, idx = tonumber(f[5]), tonumber(f[6])
         local play_at, vol = tonumber(f[7]), (tonumber(f[8]) or 100) / 100
-        if dec_stream ~= stream or dec_idx ~= idx - 1 then decoder = make_decoder() end
+        -- The master sends the decoder state at the start of each chunk. Seeding from it means a
+        -- speaker that joins mid-song (or missed a chunk) decodes exactly what the others play.
+        local state = dfpwm.decode_state(f[9])
+        if state then decoder = dfpwm.decoder(state)
+        elseif not decoder or dec_stream ~= stream or dec_idx ~= idx - 1 then decoder = dfpwm.decoder() end
         dec_stream, dec_idx = stream, idx
         local pcm = decoder(msg[3])
         if #pcm == 0 then return end

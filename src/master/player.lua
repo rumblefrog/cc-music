@@ -9,6 +9,7 @@ local L = require("master.library")
 local Ch = require("master.changer")
 local N = require("master.net")
 local proto = require("shared.proto")
+local dfpwm = require("shared.dfpwm")
 
 local P = {}
 P.queue = {}            -- { {id=song_id, auto=bool}, ... }
@@ -137,7 +138,7 @@ local function open_seg(song, off, t0)
     -- The drive took time to load: never schedule in the past.
     t0 = math.max(t0, U.epoch() + cfg.start_delay_ms)
     local s = { song = song, stream = stream_counter, drive = d, handle = h,
-        base_off = off, off = off, t0 = t0, idx = 0, done = false, end_at = t0 }
+        base_off = off, off = off, t0 = t0, idx = 0, done = false, end_at = t0, dec = dfpwm.INITIAL }
     segs[#segs + 1] = s
     return s
 end
@@ -204,7 +205,9 @@ local function pump()
                 break
             end
             local play_at = s.t0 + (s.off - s.base_off) / BPMS
-            N.audio(s.stream, s.idx, math.floor(play_at), P.volume, data)
+            -- Send the decoder state with the chunk so a speaker that joins here decodes in step.
+            N.audio(s.stream, s.idx, play_at, P.volume, data, dfpwm.encode_state(s.dec))
+            s.dec = dfpwm.advance(s.dec, data)
             s.idx = s.idx + 1
             s.off = s.off + #data
             s.end_at = s.t0 + (s.off - s.base_off) / BPMS

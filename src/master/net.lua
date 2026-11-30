@@ -60,8 +60,11 @@ local function send(fields, payload)
     modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx, fields, payload))
 end
 
-function N.audio(stream, idx, play_at, vol, data)
-    send({ proto.AUDIO, stream, idx, play_at, math.floor(vol * 100 + 0.5) }, data)
+function N.audio(stream, idx, play_at, vol, data, dec_state)
+    -- play_at can fall mid-millisecond (a song chained after one whose length isn't a whole number
+    -- of ms); keep enough digits for speakers to line up to the sample.
+    if play_at ~= math.floor(play_at) then play_at = ("%.3f"):format(play_at) end
+    send({ proto.AUDIO, stream, idx, play_at, math.floor(vol * 100 + 0.5), dec_state or "" }, data)
 end
 
 function N.stop(stream)

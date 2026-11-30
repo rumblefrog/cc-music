@@ -95,7 +95,7 @@ local function mod(name)
     return { name, read("src/" .. name:gsub("%.", "/") .. ".lua") }
 end
 
-local shared = { mod("shared.sha256"), mod("shared.proto") }
+local shared = { mod("shared.sha256"), mod("shared.proto"), mod("shared.dfpwm") }
 
 -- Speaker -------------------------------------------------------------------
 local speaker = bundle("Jukebox speaker", shared, read("src/speaker/main.lua"))
