@@ -180,6 +180,22 @@ local function screen_has(text)
     for y = 1, H do if mon.rows[y]:find(text, 1, true) then return true end end
 end
 
+local function tap_index(ch, after)
+    for y = 1, H do
+        if mon.rows[y]:sub(W - 1, W - 1) == ch then return tap(W - 1, y, after) end
+    end
+    error("index letter not on the monitor: " .. ch .. "\n" .. table.concat(mon.rows, "\n"))
+end
+
+-- Speakers online, read from the sidebar ("Speakers  3").
+function N_online()
+    for y = 1, H do
+        local n = mon.rows[y]:match("Speakers%s+(%d+)")
+        if n then return tonumber(n) end
+    end
+    return 0
+end
+
 ---------------------------------------------------------------------------
 -- The scripted session
 ---------------------------------------------------------------------------
@@ -188,53 +204,57 @@ caption("Master starts up and indexes the song floppies in the storage chest")
 sim:start()
 capture()
 assert(sim:run_until(function() return screen_has(#SONGS .. " songs on") end, 60000), "scan did not finish")
-assert(sim:run_until(function() return screen_has("Speakers (3)") end, 15000), "speakers did not check in")
+assert(sim:run_until(function() return N_online() == 3 end, 15000), "speakers did not check in")
 hold(1500)
 
-caption("Library tab: every song, sorted by title")
+-- Row of the play/pause button label in the now-playing bar.
+local function bar_row() local _, y = find("    \16    ") ; return y end
+local function bar_row_any()
+    for y = H, 1, -1 do
+        if mon.rows[y]:find("    \16    ", 1, true) or mon.rows[y]:find("    ||    ", 1, true) then return y end
+    end
+    error("no play button")
+end
+
+caption("Library: every song, sorted by title")
 hold(2500)
-caption("Page down with the arrow on the right")
-tap_text("\31", 1500)
-tap_text("\31", 1500)
-caption("A-Z bar jumps straight to a letter")
-tap_text("N", 2000, 3)
+caption("Page through the list")
+tap_text("\31", 1500, 5)
+tap_text("\31", 1500, 5)
+caption("The A-Z index on the right jumps to a letter")
+tap_index("N", 2000)
 caption("Sort by artist")
-tap_text("Artist", 2200, 2)
-tap_text("Title", 1200, 2)
-tap_text("A", 1200, 3)
+tap_text("Artist", 2200, 3)
+tap_text("Title", 1200, 3)
+tap_index("A", 1200)
 
-caption("Tap a song to open its actions")
+caption("Tap a song for its action sheet")
 tap_text("Firefly Waltz", 2000)
-caption("Play now")
-tap_text("Play now", 6000)
+caption("Play Now")
+tap_text("Play Now", 6000)
 
-caption("Queue a few more: + Queue / Play next")
-tap_text("Glass Lanterns", 1000)
-tap_text("+ Queue", 1200)
-tap_text("Golden Hour", 1000)
-tap_text("+ Queue", 1200)
+caption("Add more: Add to Up Next / Play Next")
+tap_text("Beacon", 1000)
+tap_text("Add to Up Next", 1200)
+tap_text("Copper Skies", 1000)
+tap_text("Add to Up Next", 1200)
 tap_text("Elytra", 1000)
-tap_text("Play next", 1500)
+tap_text("Play Next", 1500)
 
-caption("Queue tab")
-tap_text("Queue (", 2500, 1)
+caption("Up Next")
+tap_text("Up Next", 2500)
 caption("Tap a queued song: play now, move to top, remove")
-tap_text("Golden Hour", 2000)
-tap_text("Move to top", 2000)
+tap_text("Copper Skies", 2000)
+tap_text("Move to Top", 2000)
 
 caption("Pause and resume")
-tap_text("|| Pause", 2500)
-tap_text("\16 Play", 3000)
+tap_text("    ||    ", 2500)
+tap_text("    \16    ", 3000)
 
-caption("Skip forward 10 seconds")
-tap_text("+10s", 800)
-tap_text("+10s", 800)
-tap_text("+10s", 1500)
 caption("Tap anywhere on the progress bar to seek")
 do
-    -- The progress bar sits three rows above the transport button labels.
-    local _, y = find("+10s")
-    tap(math.floor(W * 0.7), y - 3, 3000)
+    local py = bar_row_any() + 3
+    tap(math.floor(W / 2) + 8, py, 3000)
 end
 
 caption("Next track")
@@ -243,30 +263,29 @@ caption("Previous track")
 tap_text("\17\17", 3500)
 
 caption("Shuffle, repeat and volume")
-tap_text("Shuffle", 1000, H - 1)
-tap_text("Repeat", 1000)
-tap_text("Rep: all", 1000)
-tap_text("Rep: one", 1000)
-tap_text("Vol -", 1000)
-tap_text("Vol +", 1500)
+tap_text("Shuffle", 1000, bar_row_any())
+tap_text("Repeat", 1000, bar_row_any())
+tap_text("Repeat All", 1000, bar_row_any())
+tap_text("Repeat One", 1000, bar_row_any())
+tap(W - 8, bar_row_any() + 3, 1500)
 
-caption("Search tab with the on-screen keyboard")
-tap_text("Search", 1500, 1)
+caption("Search with the on-screen keyboard")
+tap_text("Search", 1500)
 for _, ch in ipairs({ "N", "I", "G", "H", "T" }) do
-    local x, y = find(" " .. ch .. " ", nil)
+    local x, y = find(" " .. ch .. "  ", nil)
     tap(x + 1, y, 500)
 end
 hold(1500)
 caption("Tap a result")
 tap_text("Night Swim", 2000)
 tap_text("Cancel", 1200)
-tap_text("Clear", 1500, 2)
+tap_text("Clear", 1500)
 
-caption("Speakers tab: every speaker computer, its state and volume")
-tap_text("Speakers (", 3500, 1)
+caption("Speakers: every speaker computer, its state and volume")
+tap_text("Speakers", 3500)
 
 caption("Back to the library")
-tap_text("Library", 3000, 1)
+tap_text("Library", 3000)
 
 out:close()
 print(("wrote %s (%.1f s of video)"):format(out_path, sim.now / 1000))

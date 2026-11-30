@@ -150,12 +150,15 @@ function L.sorted(mode)
     if c then return c end
     c = {}
     for i, s in ipairs(L.songs) do c[i] = s end
+    -- Keys are kept per mode: the cached lists for both modes share the same song records.
+    local field = mode == "artist" and "_ka" or "_kt"
     if mode == "artist" then
-        for _, s in ipairs(c) do s._k = strip_article(lower(s.artist)) .. "\0" .. lower(s.title) end
+        for _, s in ipairs(c) do s._ka = strip_article(lower(s.artist)) .. "\0" .. lower(s.title) end
     else
-        for _, s in ipairs(c) do s._k = strip_article(lower(s.title)) end
+        for _, s in ipairs(c) do s._kt = strip_article(lower(s.title)) end
     end
-    table.sort(c, function(a, b) return a._k < b._k end)
+    table.sort(c, function(a, b) return a[field] < b[field] end)
+    c.key = field
     sorted_cache[mode] = c
     return c
 end
@@ -164,7 +167,7 @@ end
 function L.jump_index(list, ch)
     ch = ch:lower()
     for i, s in ipairs(list) do
-        local first = s._k:sub(1, 1)
+        local first = (s[list.key or "_kt"] or ""):sub(1, 1)
         if ch == "#" then
             if not first:match("%a") then return i end
         elseif first >= ch then
