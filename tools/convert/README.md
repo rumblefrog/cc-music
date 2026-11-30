@@ -117,8 +117,8 @@ can raise `--drop-bytes`.
 Extra arguments can be passed through to the downloaders:
 
 ```sh
-YTDLP_ARGS="--cookies-from-browser firefox" ./ccm-convert.sh add URL   # age-restricted videos
-SPOTDL_ARGS="--client-id ID --client-secret SECRET" ./ccm-convert.sh add SPOTIFY_URL
+YTDLP_ARGS="--cookies-from-browser firefox" ./ccm-convert.sh URL   # age-restricted videos
+SPOTDL_ARGS="--client-id ID --client-secret SECRET" ./ccm-convert.sh SPOTIFY_URL
 ```
 
 ## Limits and tips
@@ -143,11 +143,3 @@ that generate tones, then checks downloading, metadata cleanup, file names
 (including hyphens), skipping songs already converted, and the drop folder
 limits. It needs only ffmpeg and jq.
 
-## Coming from the old version
-
-The old `add` / `pack` / `list` flow with `library.json`, `disk-NNN/batch-NN`
-folders and manifests is gone. `./ccm-convert.sh add ...` still works (the
-`add` is ignored). Floppies you already filled the old way keep working: the
-master still reads their manifests. Leftover batch folders can still be
-dropped onto the master too; it takes the titles from the manifest and files
-the songs wherever there is room.

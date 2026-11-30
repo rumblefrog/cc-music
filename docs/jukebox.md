@@ -113,9 +113,8 @@ drag-and-drop's worth (up to 32 files, under 16 MB). [docs/upload.md](upload.md)
 
 A floppy holds `.dfpwm` files at its root, and each file's name gives the artist and title:
 `Artist__Title.dfpwm` (hyphens anywhere are fine), `Artist - Title.dfpwm` (split on the first " - ";
-handy when naming files yourself), or just `Title.dfpwm`. Floppies filled by the older converter
-also have JSON manifests (`songs.json` or `manifest-NN.json`); the master still reads those, and
-their titles win over the file name. Dropping an old batch folder with its manifest also still works.
+handy when naming files yourself), or just `Title.dfpwm`. The file name is the only metadata, so
+rename a file to fix its title.
 
 *Scan new* only reads floppies it hasn't seen. *Full scan* re-reads every floppy (about 15 seconds
 for 40 floppies) and forgets floppies that were taken out. Playback keeps going during scans and
@@ -127,7 +126,7 @@ uploads.
   floppies. Status messages (scans, imports, errors) show at the bottom of the sidebar.
 - **Library:** every song, sorted by title or artist. The letters down the right edge jump to that
   letter and the arrows page through. Tap a song for *Play Now*, *Play Next* or *Add to Up Next*.
-- **Search:** on-screen keyboard; matches title, artist and album.
+- **Search:** on-screen keyboard; matches title and artist.
 - **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
   *Clear* act on the queue; *Autoplay* keeps playing when the queue runs out (see below).
 - **Speakers:** every speaker that has checked in, online or not, with volume and mute, plus
@@ -178,7 +177,7 @@ the master computer and type; the jukebox keeps running while you do. `help` lis
 | --- | --- |
 | `play [song]`, `pause`, `skip` (or `next`), `prev`, `stop`, `seek 1:30` | Playback. `play` alone resumes. |
 | `vol 60`, `vol +10` | Master volume in percent (100 is the speakers' maximum). |
-| `find <words>` | Search title, artist and album; results are numbered. |
+| `find <words>` | Search title and artist; results are numbered. |
 | `play 3`, `add 3`, `next 3` | Play now, add to the end of Up Next, or play after this song. Instead of a number you can give search words, e.g. `add daft one more`. |
 | `queue`, `remove 2`, `clear` | List Up Next (numbered), remove one, or empty it. `play 2` after `queue` plays that entry. |
 | `shuffle [on/off]`, `repeat [off/all/one]`, `autoplay [on/off]` | Modes. |

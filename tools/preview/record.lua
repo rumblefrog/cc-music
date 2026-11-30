@@ -63,22 +63,17 @@ for i, s in ipairs(SONGS) do
     local d = math.floor((i - 1) / PER_DISK) + 1
     disks[d] = disks[d] or { songs = {} }
     local bytes = s[3] * 6000
-    local id = ("song%02d"):format(i)
-    table.insert(disks[d].songs, { id = id, file = id .. ".dfpwm", title = s[1], artist = s[2], bytes = bytes })
+    table.insert(disks[d].songs, { file = s[2] .. "__" .. s[1] .. ".dfpwm", bytes = bytes })
 end
 
 local chest = sim:make_chest("minecraft:chest_0", 27)
 for d, info in ipairs(disks) do
     local disk = sim:new_disk(("jb-%03d"):format(d))
     disk.id = 100 + d
-    local parts = {}
     for _, s in ipairs(info.songs) do
         local n = math.ceil(s.bytes / #byte_pattern)
         disk.fs.files[s.file] = byte_pattern:rep(n):sub(1, s.bytes)
-        parts[#parts + 1] = ('{"id":"%s","file":"%s","title":"%s","artist":"%s","album":"","duration":%d,"bytes":%d,"disk":%d}')
-            :format(s.id, s.file, s.title, s.artist, math.floor(s.bytes / 6000), s.bytes, d)
     end
-    disk.fs.files["songs.json"] = "[" .. table.concat(parts, ",") .. "]"
     chest.slots[d] = disk
 end
 sim:make_drive("drive_0")

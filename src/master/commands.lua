@@ -217,7 +217,7 @@ def("vol", "vol <0-100>  |  vol <spk> <0-200>",
 end)
 
 ---------------------------------------------------------------------------
-def("find", "find <words>", "Search titles, artists and albums. Then: play 3, add 3, next 3.", function(args)
+def("find", "find <words>", "Search titles and artists. Then: play 3, add 3, next 3.", function(args)
     if #args == 0 then return warn("Usage: find <words>") end
     local songs = L.search(table.concat(args, " "))
     if #songs == 0 then return warn("No songs match \"%s\"", table.concat(args, " ")) end

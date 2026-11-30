@@ -9,8 +9,7 @@
 --      and after every scan (add blank floppies to the chest to make room).
 --
 -- The artist and title come from the file name ("Artist__Title.dfpwm" or "Artist - Title.dfpwm").
--- Drops from older converters that include manifest-NN.json files still work: the manifest's title
--- and artist are used to name the file. Dropping a new jukebox.lua updates the master itself.
+-- Dropping a new jukebox.lua updates the master itself.
 local U = require("master.util")
 local L = require("master.library")
 local Ch = require("master.changer")
@@ -79,16 +78,6 @@ function I.safe_name(name)
     return name
 end
 
---- File name for a song with this artist and title (the form the converter writes).
-function I.name_for(artist, title)
-    local function part(s) return I.safe_name((s or ""):gsub("_+", " ")) end
-    artist, title = part(artist), part(title)
-    if title == "" then return nil end
-    -- A leading "__" marks "no artist" when the title itself looks like "Artist - Title".
-    if artist == "" and title:find("%s%-%s") then return "__" .. title .. ".dfpwm" end
-    return (artist ~= "" and (artist .. "__") or "") .. title .. ".dfpwm"
-end
-
 local function key_of(name)
     local title, artist = L.parse_filename(name)
     return L.song_key(artist, title), artist, title
@@ -131,21 +120,13 @@ function I.handle(transfer)
     U.changed("ingest")
     local ok, err = pcall(function()
         local files = transfer.getFiles()
-        local audio, records, self_update = {}, {}, nil
+        local audio, self_update = {}, nil
 
         for _, h in ipairs(files) do
             local name = h.getName():match("[^/\\]+$") or h.getName()
             local lname = name:lower()
             if lname:match("%.dfpwm$") then
                 audio[#audio + 1] = { name = name, h = h, size = size_of(h) }
-            elseif lname:match("%.json$") then
-                -- Manifest from an older converter: only used for titles and artists.
-                local okj, recs = pcall(textutils.unserializeJSON, read_all(h))
-                if okj and type(recs) == "table" then
-                    for _, r in ipairs(recs.songs or recs) do
-                        if type(r) == "table" and type(r.file) == "string" then records[r.file] = r end
-                    end
-                end
             elseif lname == "jukebox.lua" or lname == "startup.lua" then
                 self_update = read_all(h)
             else
@@ -175,12 +156,7 @@ function I.handle(transfer)
         local free = fs.getFreeSpace(I.DIR) - MASTER_RESERVE
         local staged, dups, full = 0, {}, {}
         for _, a in ipairs(audio) do
-            local name = a.name
-            local r = records[name]
-            if r and type(r.title) == "string" and r.title ~= "" then
-                name = I.name_for(type(r.artist) == "string" and r.artist or "", r.title) or name
-            end
-            name = I.safe_name(name)
+            local name = I.safe_name(a.name)
             if not name:lower():match("%.dfpwm$") or #name <= 6 then name = "Untitled " .. U.epoch() .. ".dfpwm" end
             local key = key_of(name)
             if have[key] then

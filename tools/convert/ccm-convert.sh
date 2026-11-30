@@ -189,7 +189,7 @@ max_song_bytes() {
 
 ADDED=0; SKIPPED=0; FAILED=0
 
-# register <media file> <metadata json: {title, artist, album, source, source_key}>
+# register <media file> <metadata json: {title, artist, source_key}>
 register() {
   local media="$1" meta="$2" key title artist label name where tmpout bytes dur max_bytes
   key=$(printf '%s' "$meta" | jq -r '.source_key')
@@ -228,7 +228,7 @@ register() {
 }
 
 # -------------------------------------------------------- metadata (jq) --
-# yt-dlp info.json -> {title, artist, album, source, source_key}
+# yt-dlp info.json -> {title, artist, source_key}
 JQ_YTDLP='
 def clean:
   gsub("\\s*[\\(\\[](official\\s*)?((music|lyrics?|hd|4k|audio)\\s*)?(video|audio|visuali[sz]er|lyrics?|mv|m/v|hd|hq|4k)(\\s*(video|version))?[\\)\\]]"; ""; "i")
@@ -249,15 +249,13 @@ def nonempty: select(. != null and . != "");
 | .title = (if ($a != "") and ($m.title | ascii_downcase | startswith(($a | ascii_downcase) + " - "))
             then $m.title[($a | length) + 3:] else $m.title end)
 | . + {
-    album: ($i.album // ""),
-    source: ($i.webpage_url // $i.original_url // ""),
     source_key: ((($i.extractor_key // $i.extractor // "generic") | ascii_downcase) + " " + ($i.id | tostring))
   }'
 
-# ffprobe -show_format json -> {title, artist, album}
+# ffprobe -show_format json -> {title, artist}
 JQ_PROBE='
 (.format.tags // {} | with_entries(.key |= ascii_downcase)) as $t
-| {title: ($t.title // ""), artist: ($t.artist // $t.album_artist // ""), album: ($t.album // "")}'
+| {title: ($t.title // ""), artist: ($t.artist // $t.album_artist // "")}'
 
 # --------------------------------------------------------------- sources --
 add_ytdlp() { # target (url or ytsearch query)
@@ -323,8 +321,6 @@ add_spotify() { # url
     meta=$(printf '%s' "$rec" | jq -c '{
       title: .name,
       artist: ((.artists // [.artist]) | join(", ")),
-      album: (.album_name // ""),
-      source: (.url // ""),
       source_key: ("spotify " + .song_id)
     }')
     register "$media" "$meta"
@@ -343,7 +339,7 @@ add_local() { # audio file
        (if ($base | test(" - ")) then ($base | capture("^(?<a>.+?) - (?<t>.+)$") | {title: .t, artist: .a})
         else {title: $base, artist: ""} end)
      else {title: .title, artist: (.artist // "")} end) as $tt
-    | {title: $tt.title, artist: $tt.artist, album: (.album // ""), source: $base, source_key: $key}')
+    | {title: $tt.title, artist: $tt.artist, source_key: $key}')
   register "$file" "$meta"
 }
 
@@ -449,7 +445,6 @@ Output:
 USAGE
 }
 
-CMD_SEEN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|--out)          OUT_DIR="${2:?}"; shift 2 ;;
@@ -460,23 +455,14 @@ while [ $# -gt 0 ]; do
     --af)              EXTRA_AF="${2:?}"; shift 2 ;;
     --max-minutes)     MAX_MINUTES="${2:?}"; shift 2 ;;
     --search-prefix)   SEARCH_PREFIX="${2:?}"; shift 2 ;;
-    --drop-bytes|--batch-bytes)  DROP_BYTES="${2:?}"; shift 2 ;;
-    --drop-files|--batch-files)  DROP_FILES="${2:?}"; shift 2 ;;
+    --drop-bytes)      DROP_BYTES="${2:?}"; shift 2 ;;
+    --drop-files)      DROP_FILES="${2:?}"; shift 2 ;;
     -q|--quiet)        QUIET=1; shift ;;
     -h|--help)         usage; exit 0 ;;
     --version)         echo "$VERSION"; exit 0 ;;
     --)                shift; break ;;
     -*)                die "unknown option: $1 (see -h)" ;;
-    *)
-      # Older versions had subcommands. "add" still works; the others are gone.
-      if [ "$CMD_SEEN" = 0 ]; then
-        CMD_SEEN=1
-        case "$1" in
-          add) shift; continue ;;
-          pack|list) die "'$1' is no longer needed: songs go straight into drop folders as they are converted (see -h)" ;;
-        esac
-      fi
-      break ;;
+    *)                 break ;;
   esac
 done
 

@@ -1,9 +1,7 @@
 -- Song library: an index of every song on every floppy, cached on the master.
 --
--- Each floppy holds "Artist__Title.dfpwm" files at its root (see L.parse_filename). Floppies written
--- by older versions may also hold JSON manifests (songs.json / manifest-NN.json, arrays of
--- {id, file, title, artist, album, duration, bytes, disk}); those are still read and win over the
--- file name. Floppies are labelled "jb-NNN".
+-- Each floppy holds "Artist__Title.dfpwm" files at its root (see L.parse_filename); the file name is
+-- the only metadata. Floppies are labelled "jb-NNN".
 local U = require("master.util")
 local proto = require("shared.proto")
 
@@ -47,8 +45,7 @@ end
 function L.save()
     local songs = {}
     for i, s in ipairs(L.songs) do
-        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, album = s.album,
-            bytes = s.bytes, disk = s.disk }
+        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, bytes = s.bytes, disk = s.disk }
     end
     U.save_table(DB, { songs = songs, disks = L.disks, nbt = L.nbt })
 end
@@ -69,7 +66,6 @@ function L.parse_filename(name)
     if title == "" then title = clean(base) end
     return title, artist
 end
-local title_from_file = L.parse_filename
 
 --- Key used to spot the same song twice: artist and title, lowercased, without spaces or punctuation.
 function L.song_key(artist, title)
@@ -84,53 +80,25 @@ function L.key_set()
     return set
 end
 
-local function str(v)
-    if v == nil or v == textutils.json_null then return "" end
-    return tostring(v)
-end
-
---- Read every manifest and audio file at a mounted floppy's root.
--- Returns songs (without .disk set), the disk number named by the manifests (or nil),
--- and a list of warnings.
+--- Every song at a mounted floppy's root. Returns songs (without .disk set).
 function L.read_disk(mount)
-    local manifest, disk_no, warnings = {}, nil, {}
     local files = fs.list(mount)
     table.sort(files)
-    for _, name in ipairs(files) do
-        if name:lower():match("%.json$") and not fs.isDir(fs.combine(mount, name)) then
-            local data = U.read_file(fs.combine(mount, name))
-            local ok, recs = pcall(textutils.unserializeJSON, data or "")
-            if ok and type(recs) == "table" then
-                if recs.songs then recs = recs.songs end
-                for _, r in ipairs(recs) do
-                    if type(r) == "table" and type(r.file) == "string" then
-                        manifest[r.file] = r
-                        if disk_no == nil and tonumber(r.disk) then disk_no = tonumber(r.disk) end
-                    end
-                end
-            else
-                warnings[#warnings + 1] = "bad manifest " .. name
-            end
-        end
-    end
     local songs = {}
     for _, name in ipairs(files) do
-        if name:lower():match("%.dfpwm$") then
-            local path = fs.combine(mount, name)
-            local r = manifest[name] or {}
-            local t, a = title_from_file(name)
-            local song = {
-                id = str(r.id) ~= "" and str(r.id) or name:gsub("%.dfpwm$", ""),
+        local path = fs.combine(mount, name)
+        if name:lower():match("%.dfpwm$") and not fs.isDir(path) then
+            local title, artist = L.parse_filename(name)
+            songs[#songs + 1] = {
+                id = (name:gsub("%.[dD][fF][pP][wW][mM]$", "")),
                 file = name,
-                title = str(r.title) ~= "" and str(r.title) or t,
-                artist = str(r.artist) ~= "" and str(r.artist) or a,
-                album = str(r.album),
+                title = title,
+                artist = artist,
                 bytes = fs.getSize(path),
             }
-            songs[#songs + 1] = song
         end
     end
-    return songs, disk_no, warnings
+    return songs
 end
 
 --- Replace everything we know about one disk.
@@ -208,7 +176,7 @@ function L.search(query)
     for _, s in ipairs(L.sorted("title")) do
         local hay = s._hay
         if not hay then
-            hay = lower(s.title .. " " .. s.artist .. " " .. (s.album or ""))
+            hay = lower(s.title .. " " .. s.artist)
             s._hay = hay
         end
         local ok = true

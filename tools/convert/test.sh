@@ -98,13 +98,14 @@ echo "convert: youtube playlist, search, spotify, local files"
 tone "$WORK/in/Some Band - Local Song.wav" 3
 tone "$WORK/in/tagged.mp3" 3 440 -metadata title="Tagged Title" -metadata artist="Tagged Artist" -metadata album="LP"
 tone "$WORK/in/hyphens.mp3" 2 440 -metadata title="The Boxer - Live" -metadata artist="Simon - Garfunkel"
+tone "$WORK/in/notitle.mp3" 2 500 -metadata title="Song - Part 2"
 tone "$WORK/in/long.wav" 130
 printf '# comment\n\nhttps://www.youtube.com/watch?v=vidAAAAAAA1\n' > "$WORK/in/list.txt"
 run "https://www.youtube.com/playlist?list=PL1" "beyonce halo" \
     "https://open.spotify.com/playlist/xyz" "$WORK/in/Some Band - Local Song.wav" "$WORK/in/tagged.mp3" \
-    "$WORK/in/hyphens.mp3"
+    "$WORK/in/hyphens.mp3" "$WORK/in/notitle.mp3"
 rc=$?; check "exits 0" '[ $rc -eq 0 ]'
-check "8 songs written" '[ "$(songs)" = 8 ]'
+check "9 songs written" '[ "$(songs)" = 9 ]'
 check "no library or manifest files" '[ -z "$(find "$OUT" -type f ! -name "*.dfpwm")" ]'
 check "youtube title cleaned + artist split" 'has "Rick Astley__Never Gonna Give You Up.dfpwm"'
 check "youtube music track/artist used" 'has "Daft Punk__One More Time.dfpwm"'
@@ -113,18 +114,19 @@ check "spotify metadata" 'has "Artist A, Artist B__Song spTrack0001.dfpwm"'
 check "local file name split" 'has "Some Band__Local Song.dfpwm"'
 check "local tags read" 'has "Tagged Artist__Tagged Title.dfpwm"'
 check "hyphens in artist and title kept" 'has "Simon - Garfunkel__The Boxer - Live.dfpwm"'
+check "no artist, hyphen in title: leading __" 'has "__Song - Part 2.dfpwm"'
 check "bytes = 6000/sec" '[ "$(size_of "Beyoncé__Halo.dfpwm")" -gt 24000 ] && [ "$(size_of "Beyoncé__Halo.dfpwm")" -le 30000 ]'
-check "songs are in drop-001" '[ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 8 ]'
+check "songs are in drop-001" '[ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 9 ]'
 check "temp files cleaned up" '[ -z "$(ls -A "$OUT" | grep -v "^drop-")" ]'
 
 echo "convert: songs already in a drop folder are skipped"
 run "$WORK/in/list.txt" "https://open.spotify.com/album/abc" "$WORK/in/tagged.mp3"
-check "still 8 songs" '[ "$(songs)" = 8 ]'
+check "still 9 songs" '[ "$(songs)" = 9 ]'
 check "no new drop folder" '[ ! -d "$OUT/drop-002" ]'
 
 echo "convert: too-long songs are skipped"
 run --max-minutes 2 "$WORK/in/long.wav"
-check "long song skipped" '[ "$(songs)" = 8 ]'
+check "long song skipped" '[ "$(songs)" = 9 ]'
 
 echo "convert: drop folders stay under the limits"
 OUT="$WORK/small"
@@ -146,8 +148,7 @@ check "a later run starts a new drop folder" \
   '[ "$(ls -d "$OUT"/drop-* | wc -l | tr -d " ")" = $((before + 1)) ] && [ -f "$OUT/$(printf "drop-%03d" $((before + 1)))/New Artist__New Song.dfpwm" ]'
 
 echo "options"
-check "old 'add' subcommand still works" 'run add "$WORK/in/tagged.mp3"'
-check "'pack' explains it is gone" '! run pack 2>/dev/null'
+check "unknown options are refused" '! run --batch-bytes 5 "$WORK/in/tagged.mp3" 2>/dev/null'
 
 echo
 echo "$PASS passed, $FAILS failed"

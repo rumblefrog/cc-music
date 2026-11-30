@@ -229,15 +229,18 @@ do
         local t, a = Lib.parse_filename(c[1])
         check(a == c[2] and t == c[3], "file name " .. c[1], ("artist %q, title %q"):format(a, t))
     end
-    local trips = { { "Simon - Garfunkel", "The Boxer - Live" }, { "Jay-Z", "Big Pimpin' - Remix" },
-        { "", "Song - Part 2" }, { "Weird__Artist", "Under_score" } }
-    for _, c in ipairs(trips) do
-        local name = Ing.name_for(c[1], c[2])
-        local t, a = Lib.parse_filename(name)
-        check(a == c[1]:gsub("_+", " ") and t == c[2]:gsub("_+", " "), "round trip " .. name, ("%q / %q"):format(a, t))
+    -- Names the converter writes (tools/convert/test.sh checks it produces exactly these).
+    local written = {
+        { "__Song - Part 2.dfpwm", "", "Song - Part 2" },
+        { "Beyonc\233__Halo.dfpwm", "Beyonc\233", "Halo" },
+        { "Weird Artist__Under score.dfpwm", "Weird Artist", "Under score" },
+    }
+    for _, c in ipairs(written) do
+        local t, a = Lib.parse_filename(c[1])
+        check(a == c[2] and t == c[3], "converter name " .. c[1], ("artist %q, title %q"):format(a, t))
     end
-    check(Ing.name_for("AC/DC", "Back In Black?") == "ACDC__Back In Black.dfpwm", "unsafe characters dropped",
-        Ing.name_for("AC/DC", "Back In Black?"))
+    check(Ing.safe_name('AC/DC: "Back" <In> Black?.dfpwm') == "ACDC Back In Black.dfpwm", "unsafe characters dropped",
+        Ing.safe_name('AC/DC: "Back" <In> Black?.dfpwm'))
     check(Lib.song_key("Daft Punk", "One More Time") == Lib.song_key("daft punk", "One more time!"),
         "duplicate check ignores case and punctuation")
     check(Lib.song_key("Daft Punk", "One More Time") ~= Lib.song_key("Daft Punk", "One More Time (Live)"),
@@ -266,33 +269,22 @@ local speaker_baked = speaker_generic:gsub('"@@SECRET@@"', '"' .. KEY .. '"', 1)
 local current_build = speaker_generic:match('local BUILD = "(%w+)"')
 check(current_build and #current_build == 8, "speaker build id embedded", current_build)
 
--- Songs
+-- Songs: the file name is the only metadata.
 local songs = {
-    { id = "alpha", file = "alpha.dfpwm", title = "Alpha Song", artist = "Ann Artist", bytes = 21000, disk = 1 },
-    { id = "bravo", file = "bravo.dfpwm", title = "Bravo Tune", artist = "Bob Band", bytes = 31500, disk = 1 },
-    { id = "charlie", file = "charlie.dfpwm", title = "Charlie Groove", artist = "Cy", bytes = 13203, disk = 2 },
-    { id = "delta", file = "delta_track.dfpwm", title = nil, artist = nil, bytes = 24000, disk = nil },
+    { file = "Ann Artist__Alpha Song.dfpwm", bytes = 21000 },
+    { file = "Bob Band__Bravo Tune.dfpwm", bytes = 31500 },
+    { file = "Cy - Charlie Groove.dfpwm", bytes = 13203 },   -- named by hand
+    { file = "delta_track.dfpwm", bytes = 24000 },           -- no artist
 }
 for i, s in ipairs(songs) do s.data = rand_bytes(s.bytes, 1000 + i) end
 
-local function manifest(list)
-    local parts = {}
-    for _, s in ipairs(list) do
-        parts[#parts + 1] = ('{"id":"%s","file":"%s","title":"%s","artist":"%s","album":"","duration":%d,"bytes":%d,"disk":%d}')
-            :format(s.id, s.file, s.title, s.artist, math.floor(s.bytes / 6000), s.bytes, s.disk)
-    end
-    return "[" .. table.concat(parts, ",") .. "]"
-end
-
 local disk1 = sim:new_disk("jb-001"); disk1.id = 101
-disk1.fs.files["alpha.dfpwm"] = songs[1].data
-disk1.fs.files["bravo.dfpwm"] = songs[2].data
-disk1.fs.files["manifest-01.json"] = manifest({ songs[1], songs[2] })
-local disk2 = sim:new_disk(nil); disk2.id = 102 -- unlabelled, has a manifest saying disk 2
-disk2.fs.files["charlie.dfpwm"] = songs[3].data
-disk2.fs.files["songs.json"] = manifest({ songs[3] })
-local disk3 = sim:new_disk(nil); disk3.id = 103 -- unlabelled, no manifest at all
-disk3.fs.files["delta_track.dfpwm"] = songs[4].data
+disk1.fs.files[songs[1].file] = songs[1].data
+disk1.fs.files[songs[2].file] = songs[2].data
+local disk2 = sim:new_disk(nil); disk2.id = 102 -- unlabelled
+disk2.fs.files[songs[3].file] = songs[3].data
+local disk3 = sim:new_disk(nil); disk3.id = 103 -- unlabelled
+disk3.fs.files[songs[4].file] = songs[4].data
 local blank1, blank2 = sim:new_disk(nil), sim:new_disk(nil)
 -- Small floppies so the upload test has to spread songs over several (the master keeps 64 KiB free).
 disk1.fs.capacity, disk2.fs.capacity, disk3.fs.capacity = 140000, 85000, 120000
@@ -368,9 +360,10 @@ local PLAY, PAUSE = "    \16    ", "    ||    "
 
 check(sim:run_until(function() return mon_has("4 songs on 3 floppies") end, 20000), "master scanned 3 floppies, 4 songs",
     master.crash or table.concat(mon.rows, "\n"):sub(1, 400))
-check(disk2.label == "jb-002", "unlabelled floppy labelled from manifest disk number", disk2.label)
-check(disk3.label == "jb-003", "floppy without manifest gets next free label", disk3.label)
-check(mon_has("delta track"), "title derived from filename when no manifest")
+check(disk2.label == "jb-002" and disk3.label == "jb-003", "unlabelled floppies get the next free labels",
+    tostring(disk2.label) .. " " .. tostring(disk3.label))
+check(mon_has("Charlie Groove") and mon_has("Cy"), "artist and title from the file name")
+check(mon_has("delta track"), "underscores in a file name become spaces")
 
 check(sim:run_until(function() return side_count("Speakers") == 4 end, 15000), "master discovered speakers automatically",
     side_count("Speakers"))
@@ -524,8 +517,7 @@ drop({
     { "Eve__Echo Ending.dfpwm", echo.data },                  -- what the converter writes
     { "Foo Fighters - Bar - Remix.dfpwm", foxtrot },          -- named by hand, hyphen in the title
     { "Simon - Garfunkel__Song - Live.dfpwm", golf },         -- hyphens in the artist and the title
-    { "hotel.dfpwm", hotel },                                 -- old converter: title from its manifest
-    { "manifest-07.json", '[{"id":"hotel","file":"hotel.dfpwm","title":"Hotel Room","artist":"Hal","disk":7}]' },
+    { "Hal__Hotel Room.dfpwm", hotel },
     { "Ann Artist__Alpha Song.dfpwm", rand_bytes(5000, 81) }, -- already in the library
     { "Eve - Echo Ending.dfpwm", rand_bytes(9000, 82) },      -- same song twice in one drop
 })
@@ -539,7 +531,7 @@ check(d_golf == disk3 and d_echo == disk3, "the next songs went onto the next fu
 check(d_hotel and d_hotel.label == "jb-004" and (d_hotel == blank1 or d_hotel == blank2),
     "a blank floppy from the chest became jb-004 when nothing else had room", d_hotel and d_hotel.label)
 check(d_echo and d_echo.fs.files["Eve__Echo Ending.dfpwm"] == echo.data, "file written intact")
-check(not holder("Ann Artist__Alpha Song.dfpwm") and not holder("Eve - Echo Ending.dfpwm"), "duplicates were not written")
+check(disk1.fs.files[songs[1].file] == songs[1].data and not holder("Eve - Echo Ending.dfpwm"), "duplicates were not written")
 check(staged() == 0, "nothing left in /upload")
 check(mon_has("Bar - Remix") and mon_has("Song - Live") and mon_has("Hotel Room"), "titles keep their hyphens")
 check(mon_has("Simon - Garfunkel") and mon_has("Foo Fighters"), "artists parsed")
