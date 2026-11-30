@@ -62,8 +62,16 @@ This writes:
   the master makes its own key, and speakers ask for it on first boot or get it from the installer
   floppy.
 
-No Lua? Use the `dist/` files: everything works the same, you just hand speakers the key via the
-installer floppy or by typing it once.
+No Lua? Download the keyless files that CI builds from every push to `main`:
+[jukebox.lua](https://github.com/rumblefrog/cc-music/releases/latest/download/jukebox.lua) and
+[speaker.lua](https://github.com/rumblefrog/cc-music/releases/latest/download/speaker.lua) (or the
+[latest release](https://github.com/rumblefrog/cc-music/releases/latest) page). They are the same as
+`dist/`. Everything works the same, you just hand new speakers the key via the installer floppy or by
+typing it once. A keyless `jukebox.lua` keeps the key the master already has, so you can use it to
+update a master that was first installed from `build/`.
+
+CI never builds keyed files: the repository is public, so anything a workflow produces is public too.
+Keyed builds only ever come from `lua tools/build.lua` on your own PC.
 
 ## Install
 
