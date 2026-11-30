@@ -80,7 +80,7 @@ Keyed builds only ever come from `lua tools/build.lua` on your own PC.
 2. **Speakers**, any of:
    - Drag `build/speaker.lua` onto each speaker computer, `mv speaker.lua startup.lua`, `reboot`.
    - Or make an **installer floppy**: on the monitor open *Speakers* and tap *Installer disk*
-     (or press `I` on the master's screen). It uses an empty floppy from a drive or the chest. Put
+     (or type `installer` on the master's screen). It uses an empty floppy from a drive or the chest. Put
      that floppy in a disk drive next to a new speaker computer and turn the computer on; it installs
      itself and starts playing. Carry a disk drive with you and you never type anything. The floppy
      holds the key, so don't leave it lying around.
@@ -117,7 +117,7 @@ for 40 floppies) and forgets floppies that were taken out. Playback keeps going 
   letter and the arrows page through. Tap a song for *Play Now*, *Play Next* or *Add to Up Next*.
 - **Search:** on-screen keyboard; matches title, artist and album.
 - **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
-  *Clear* act on the queue; *Autoplay* plays random songs when the queue runs out.
+  *Clear* act on the queue; *Autoplay* keeps playing when the queue runs out (see below).
 - **Speakers:** every speaker that has checked in, online or not, with volume and mute, plus
   *Resync*, *Update* (all), *Installer* (floppy) and *GPS disk*. Tap a speaker for its own screen:
   location, distance to the master, last check-in and software build, with *Rename*, *Mute*,
@@ -148,8 +148,40 @@ position. The distance to the master is shown either way (every wireless message
 Volume starts at 100%, which is the speaker maximum (CC volume 3.0). Volume changes reach the
 speakers within about 3 seconds, because audio is sent a little ahead.
 
-The master's own screen shows status and the log. Keys: `S` scan new, `F` full scan, `I` installer
-floppy, `U` push update to all speakers, `K` show the key for 20 seconds.
+### Shuffle and autoplay
+
+Shuffle works like Spotify's: songs by the same artist are spread out instead of landing back to back.
+When Up Next runs out, *Autoplay* deals songs from a shuffled deck of the whole library, so every song
+plays once before any song repeats; then a fresh deck is shuffled. Songs added to the library are
+slotted into the part of the deck not yet played. The deck is saved, so a restart carries on through
+it. Songs you pick yourself don't use up the deck, except that autoplay skips the one playing now.
+
+### Typed commands on the master
+
+When a monitor is attached, the master's own screen shows status, the log and a command line. Right-click
+the master computer and type; the jukebox keeps running while you do. `help` lists everything, and
+`help <command>` explains one.
+
+| Command | What it does |
+| --- | --- |
+| `play [song]`, `pause`, `skip` (or `next`), `prev`, `stop`, `seek 1:30` | Playback. `play` alone resumes. |
+| `vol 60`, `vol +10` | Master volume in percent (100 is the speakers' maximum). |
+| `find <words>` | Search title, artist and album; results are numbered. |
+| `play 3`, `add 3`, `next 3` | Play now, add to the end of Up Next, or play after this song. Instead of a number you can give search words, e.g. `add daft one more`. |
+| `queue`, `remove 2`, `clear` | List Up Next (numbered), remove one, or empty it. `play 2` after `queue` plays that entry. |
+| `shuffle [on/off]`, `repeat [off/all/one]`, `autoplay [on/off]` | Modes. |
+| `speakers` | Every speaker: ID, name, online, volume, position. |
+| `rename <spk> <new name>` | Rename a speaker. `rename 12 Kitchen left` |
+| `mute <spk/all>`, `unmute <spk/all>`, `vol <spk> 50` | Per-speaker volume (0 to 200%). |
+| `pos <spk> <x> <y> <z>`, `pos <spk> clear` | Type a position for a speaker without GPS. |
+| `forget <spk>`, `update [spk]`, `resync` | Speaker upkeep. |
+| `status`, `scan [full]`, `installer`, `gpsdisk`, `key` | Everything else that used to be a key. |
+
+`<spk>` is a speaker's ID (`12` or `#12`), its name, or a unique part of its name. Put a name with
+spaces in quotes when more words follow it: `rename "back porch" Porch`. Up and Down recall earlier
+commands, Tab completes command and speaker names, and Page Up / Page Down (or the mouse wheel)
+scroll the log. Without a monitor the touch UI takes the master's screen instead, and there is no
+command line.
 
 The queue, volume and position are saved, so after a server restart the master carries on where it
 left off.
@@ -227,7 +259,7 @@ of 48,000 numbers a second) using a decoder that produces output identical to `c
 ```
 src/shared/   sha256 + HMAC, wire protocol            (used by both)
 src/speaker/  speaker program
-src/master/   util, config, keys, library, changer, net, player, ingest, installer, console, ui/
+src/master/   util, config, keys, library, changer, net, shuffle, player, ingest, installer, commands, console, ui/
 tools/build.lua   bundler: src/ -> dist/ (+ build/ with your key)
 tests/sim.lua     a small CC:Tweaked world simulator (computers, timers, modems, speakers,
                   drives, chests, monitors, filesystem)

@@ -714,6 +714,8 @@ local function build_env(sim, c)
 
     env.fs, env.peripheral, env.os, env.term, env.colors, env.colours = fs, peripheral, os_, term, colors, colors
     env.parallel, env.textutils, env.settings, env.sleep = parallel, textutils, settings, sleep
+    env.keys = { enter = 257, numPadEnter = 335, backspace = 259, delete = 261, left = 263, right = 262,
+        up = 265, down = 264, home = 268, ["end"] = 269, tab = 258, pageUp = 266, pageDown = 267 }
     -- GPS: a computer with opts.pos set has a fix (as if GPS hosts were in range); others get nil.
     env.gps = { locate = function()
         if c.gps_pos then return c.gps_pos[1], c.gps_pos[2], c.gps_pos[3] end
