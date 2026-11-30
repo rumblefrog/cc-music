@@ -26,7 +26,10 @@ P.AUDIO = "A"      -- master -> speakers: A|sess|seq|t|stream|idx|play_at|vol100
 P.STOP = "X"       -- master -> speakers: X|sess|seq|t|stream                            payload = ""
 P.INFO = "I"       -- master -> speakers: I|sess|seq|t|build                             payload = serialized info
 P.UPDATE = "U"     -- master -> speakers: U|sess|seq|t|target|build                      payload = speaker source
-P.HELLO = "H"      -- speaker -> master:  H|sess|seq|t|computer_id|build|state|nspk      payload = label
+P.CMD = "C"        -- master -> speakers: C|sess|seq|t|target|action                     payload = argument
+                   --   actions: "rename" (payload = new label)
+P.HELLO = "H"      -- speaker -> master:  H|sess|seq|t|computer_id|build|state|nspk|pos  payload = label
+                   --   pos = "x,y,z" from GPS (located once at boot), or "" when there is no GPS
 
 --- Derive the MAC function and the modem channel from the shared secret.
 function P.derive(secret)

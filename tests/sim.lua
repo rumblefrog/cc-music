@@ -347,7 +347,12 @@ function Sim:make_modem(name)
                 if c ~= m.owner and c.alive then
                     for pname, p in pairs(c.peripherals) do
                         if p.types[1] == "modem" and p.open and p.open[ch] then
-                            sim:queue(c, "modem_message", pname, ch, reply, deepcopy(payload), 64)
+                            local dist = 64
+                            local a, b = m.owner and m.owner.pos, c.pos
+                            if a and b then
+                                dist = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2)
+                            end
+                            sim:queue(c, "modem_message", pname, ch, reply, deepcopy(payload), dist)
                         end
                     end
                 end
@@ -401,6 +406,7 @@ function Sim:add_computer(opts)
     local c = {
         id = opts.id, label = opts.label, root = opts.root or MemFS.new(64 * 1024 * 1024), mounts = {},
         peripherals = {}, queue = {}, alive = false, output = {}, settings = {},
+        pos = opts.pos, gps_pos = opts.gps and opts.pos or nil,
     }
     c.wired_access = opts.wired or false
     self.computers[#self.computers + 1] = c
@@ -708,6 +714,10 @@ local function build_env(sim, c)
 
     env.fs, env.peripheral, env.os, env.term, env.colors, env.colours = fs, peripheral, os_, term, colors, colors
     env.parallel, env.textutils, env.settings, env.sleep = parallel, textutils, settings, sleep
+    -- GPS: a computer with opts.pos set has a fix (as if GPS hosts were in range); others get nil.
+    env.gps = { locate = function()
+        if c.gps_pos then return c.gps_pos[1], c.gps_pos[2], c.gps_pos[3] end
+    end }
     env.shell = { getRunningProgram = function() return "startup.lua" end, run = function() end }
     env.print = function(...)
         local t = {}

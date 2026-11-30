@@ -181,7 +181,7 @@ chest.slots[1], chest.slots[2], chest.slots[3], chest.slots[5], chest.slots[6] =
 local drive0 = sim:make_drive("drive_0")
 local drive1 = sim:make_drive("drive_1")
 
-local master = sim:add_computer({ id = 1, label = "master" })
+local master = sim:add_computer({ id = 1, label = "master", pos = { 0, 64, 0 } })
 sim:write_file(master, "/startup.lua", master_src)
 sim:write_file(master, "/jukebox/config.lua", "{ autoplay = false }")
 local master_modem = sim:make_modem("top")
@@ -205,6 +205,7 @@ local function add_speaker(id, nspk, src, autostart)
 end
 
 local spk1, sp1 = add_speaker(11, 1, speaker_baked)
+spk1.pos, spk1.gps_pos = { 30, 64, -40 }, { 30, 64, -40 } -- has a GPS fix, 50 blocks from the master
 local spk2, sp2 = add_speaker(12, 2, speaker_baked)
 local spk3, sp3 = add_speaker(13, 1, speaker_baked, false)           -- boots late
 local spk4, sp4 = add_speaker(14, 1, speaker_generic)                 -- uses a key file
@@ -229,11 +230,20 @@ sim:start()
 
 local function mon_has(text) return Sim.find_text(mon, text) ~= nil end
 local function touch_text(text, dx)
+    sim:run_until(function() return Sim.find_text(mon, text) ~= nil end, 1000) -- e.g. a sheet sliding in
     local x, y = Sim.find_text(mon, text)
     assert(x, "text not on monitor: " .. text)
     sim:queue(master, "monitor_touch", "monitor_0", x + (dx or 0), y)
-    sim:step()
+    sim:run_for(150) -- the UI shows the press for a moment, then acts
 end
+-- Number shown next to a sidebar entry ("Up Next   3"), or nil.
+local function side_count(label)
+    for y = 1, mon.h do
+        local n = mon.rows[y]:match(label .. "%s+(%d+)")
+        if n then return tonumber(n) end
+    end
+end
+local PLAY, PAUSE = "    \16    ", "    ||    "
 
 check(sim:run_until(function() return mon_has("4 songs on 3 floppies") end, 20000), "master scanned 3 floppies, 4 songs",
     master.crash or table.concat(mon.rows, "\n"):sub(1, 400))
@@ -241,18 +251,20 @@ check(disk2.label == "jb-002", "unlabelled floppy labelled from manifest disk nu
 check(disk3.label == "jb-003", "floppy without manifest gets next free label", disk3.label)
 check(mon_has("delta track"), "title derived from filename when no manifest")
 
-check(sim:run_until(function() return mon_has("Speakers (4)") end, 15000), "master discovered speakers automatically",
-    (table.concat(mon.rows, "\n"):match("Speakers %(%d+%)")))
+check(sim:run_until(function() return side_count("Speakers") == 4 end, 15000), "master discovered speakers automatically",
+    side_count("Speakers"))
 
 -- Queue up: play Alpha now, then queue Bravo, Charlie, delta.
-touch_text("Alpha Song"); touch_text("Play now")
-touch_text("Bravo Tune"); touch_text("+ Queue")
-touch_text("Charlie Groove"); touch_text("+ Queue")
-touch_text("delta track"); touch_text("+ Queue")
-check(mon_has("Queue (3)"), "queue has 3 songs via touch UI")
+touch_text("Alpha Song"); touch_text("Play Now")
+local play_tapped = sim.now -- Play Now ran ~50 ms before this
+touch_text("Bravo Tune"); touch_text("Add to Up Next")
+touch_text("Charlie Groove"); touch_text("Add to Up Next")
+touch_text("delta track"); touch_text("Add to Up Next")
+check(side_count("Up Next") == 3, "queue has 3 songs via touch UI", side_count("Up Next"))
 
--- Late joiner boots 6.3 seconds into playback.
-sim:run_for(6300)
+-- Late joiner boots ~6.6 seconds after Play Now. Any offset works (tests/late_join.lua sweeps them);
+-- this one joins in the middle of a song.
+sim:run_for(play_tapped + 6550 - sim.now)
 sim:boot(spk3)
 
 -- Attacks while playing
@@ -274,7 +286,7 @@ end
 
 local total_ms = 0
 for _, s in ipairs(songs) do total_ms = total_ms + s.bytes / 6 end
-check(sim:run_until(function() return mon_has("STOPPED") and sim.now > 30000 end, 60000), "played through the whole queue")
+check(sim:run_until(function() return mon_has("Not Playing") and sim.now > 30000 end, 60000), "played through the whole queue")
 sim.on_tick = nil
 
 -- Reference audio: each song decoded with a fresh decoder, back to back.
@@ -379,22 +391,51 @@ check(found and found.fs.files["echo.dfpwm"] == echo.data, "new floppy jb-004 ho
 
 ---------------------------------------------------------------------------
 print("\n[integration] transport controls")
-touch_text("Echo Ending"); touch_text("Play now")
-check(sim:run_until(function() return mon_has("PLAYING") end, 5000), "play from imported floppy")
+touch_text("Echo Ending"); touch_text("Play Now")
+check(sim:run_until(function() return mon_has(PAUSE) end, 5000), "play from imported floppy")
 sim:run_for(800)
 local before = #sp1[1].timeline
-touch_text("|| Pause")
+touch_text(PAUSE, 4)
 sim:run_for(2500)
 local stopped = false
 for i = before + 1, #sp1[1].timeline do if sp1[1].timeline[i].stop then stopped = true end end
-check(stopped and mon_has("PAUSED"), "pause stops every speaker")
+check(stopped and mon_has(PLAY), "pause stops every speaker")
 local n_paused = #sp1[1].timeline
 sim:run_for(1500)
 check(#sp1[1].timeline == n_paused, "no audio while paused")
-touch_text("\16 Play")
+touch_text(PLAY, 4)
 check(sim:run_until(function() return #sp1[1].timeline > n_paused end, 3000), "resume restarts audio")
 
 ---------------------------------------------------------------------------
+print("\n[integration] speaker details: GPS, distance, rename, typed location")
+local function tap_key(ch)
+    -- Keyboard keys are drawn as " c  " (label one cell in from the key's left edge).
+    local x, y = Sim.find_text(mon, " " .. ch .. "  ")
+    assert(x, "key not on monitor: " .. ch)
+    sim:queue(master, "monitor_touch", "monitor_0", x + 1, y)
+    sim:run_for(150)
+end
+touch_text("Speakers")
+check(mon_has("30, 64, -40"), "speaker list shows the GPS position")
+touch_text("speaker-11")
+check(mon_has("30, 64, -40  (GPS)"), "detail screen shows the GPS position")
+check(mon_has("50 blocks from the master"), "detail screen shows the distance to the master")
+touch_text("Rename")
+for _ = 1, 2 do touch_text("\27") end
+tap_key("x"); tap_key("y")
+touch_text("Save")
+check(sim:run_until(function() return spk1.label == "speaker-xy" end, 3000), "rename on the monitor relabels the speaker computer", spk1.label)
+check(sim:run_until(function() return mon_has("speaker-xy") end, 7000), "new name shows on the monitor")
+touch_text("All Speakers")
+touch_text("speaker-12")
+check(mon_has("Unknown - tap to set"), "speaker without GPS has no position")
+touch_text("Unknown - tap to set")
+for _, k in ipairs({ "5", "space", "6", "space", "-", "7" }) do
+    if k == "space" or k == "-" then touch_text(k == "space" and "space" or "   -   ") else tap_key(k) end
+end
+touch_text("Save")
+check(mon_has("5, 6, -7  (set by hand)"), "typed location is saved and shown")
+
 print("\n[integration] master without a monitor (UI on its own screen)")
 do
     local sim2 = Sim.new()
@@ -413,9 +454,9 @@ end
 if os.getenv("DUMP") then
     print("\n--- monitor ---")
     for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
-    touch_text("Queue (")
+    touch_text("Up Next")
     for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
-    touch_text("Speakers (")
+    touch_text("Speakers")
     for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end
     touch_text("Search")
     for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end

@@ -64,6 +64,7 @@ local function run()
     local actions = {
         rescan = function(full) Ch.request({ kind = "scan", full = full }) end,
         installer = function() return Inst.make(SPEAKER.source, secret) end,
+        gps_disk = function() return Inst.make_gps() end,
     }
     A.actions, Con.actions = actions, actions
 
