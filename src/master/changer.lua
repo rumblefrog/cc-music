@@ -14,6 +14,7 @@ Ch.loc = {}         -- label -> { inv, slot }   (floppies sitting in chests)
 Ch.unknown = {}     -- floppies in chests we haven't identified: { inv, slot, nbt }
 Ch.blanks = {}      -- never-used / empty floppies in chests: { inv, slot }
 Ch.status = "idle"
+Ch.scanned = false   -- true once the first scan after boot has finished
 
 local DISK_ITEM = "computercraft:disk"
 local busy = false
@@ -383,6 +384,8 @@ function Ch.scan_new(full)
     end
     L.save()
     U.changed("library")
+    Ch.scanned = true
+    os.queueEvent("jb_scanned")
 end
 
 --- Ask the background worker to do something.

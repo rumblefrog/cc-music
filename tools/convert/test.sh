@@ -87,78 +87,67 @@ STUB
 chmod +x "$WORK/bin/yt-dlp" "$WORK/bin/spotdl"
 export PATH="$WORK/bin:$PATH"
 
-OUT="$WORK/lib"
+OUT="$WORK/upload"
 # TEST_VERBOSE=1 ./test.sh shows the converter's own output.
 run() { if [ -n "${TEST_VERBOSE:-}" ]; then "$SCRIPT" -o "$OUT" "$@"; else "$SCRIPT" -q -o "$OUT" "$@"; fi; }
+songs() { find "$OUT" -name '*.dfpwm' | wc -l | tr -d ' '; }
+has() { [ -n "$(find "$OUT" -name "$1")" ]; }
+size_of() { wc -c < "$(find "$OUT" -name "$1" | head -1)" | tr -d ' '; }
 
-echo "add: youtube playlist, search, spotify, local files"
+echo "convert: youtube playlist, search, spotify, local files"
 tone "$WORK/in/Some Band - Local Song.wav" 3
 tone "$WORK/in/tagged.mp3" 3 440 -metadata title="Tagged Title" -metadata artist="Tagged Artist" -metadata album="LP"
+tone "$WORK/in/hyphens.mp3" 2 440 -metadata title="The Boxer - Live" -metadata artist="Simon - Garfunkel"
 tone "$WORK/in/long.wav" 130
 printf '# comment\n\nhttps://www.youtube.com/watch?v=vidAAAAAAA1\n' > "$WORK/in/list.txt"
-run add "https://www.youtube.com/playlist?list=PL1" "beyonce halo" \
-    "https://open.spotify.com/playlist/xyz" "$WORK/in/Some Band - Local Song.wav" "$WORK/in/tagged.mp3"
-rc=$?; check "add exits 0" '[ $rc -eq 0 ]'
-L="$OUT/library.json"
-check "7 songs in library" '[ "$(jq length "$L")" = 7 ]'
-check "youtube title cleaned + artist split" \
-  'jq -e "any(.[]; .title == \"Never Gonna Give You Up\" and .artist == \"Rick Astley\")" "$L" >/dev/null'
-check "youtube music track/artist used" \
-  'jq -e "any(.[]; .title == \"One More Time\" and .artist == \"Daft Punk\" and .id == \"daft-punk-one-more-time\")" "$L" >/dev/null'
-check "search result, en dash split, [Lyrics] removed" \
-  'jq -e "any(.[]; .title == \"Halo\" and .artist == \"Beyoncé\" and .id == \"beyonce-halo\")" "$L" >/dev/null'
-check "spotify metadata" \
-  'jq -e "any(.[]; .title == \"Song spTrack0001\" and .artist == \"Artist A, Artist B\" and .album == \"Album X\" and .source_key == \"spotify spTrack0001\")" "$L" >/dev/null'
-check "local file name split" 'jq -e "any(.[]; .title == \"Local Song\" and .artist == \"Some Band\")" "$L" >/dev/null'
-check "local tags read" 'jq -e "any(.[]; .title == \"Tagged Title\" and .artist == \"Tagged Artist\" and .album == \"LP\")" "$L" >/dev/null'
-check "all .dfpwm files exist" '[ "$(ls "$OUT/songs" | grep -c "\.dfpwm$")" = 7 ]'
-check "bytes = 6000/sec" 'jq -e "all(.[]; .bytes == (.duration * 6000) or (.bytes > (.duration - 1) * 6000 and .bytes <= .duration * 6000))" "$L" >/dev/null'
-check "file sizes match library" \
-  '[ "$(jq -r ".[] | select(.id == \"beyonce-halo\") | .bytes" "$L")" = "$(wc -c < "$OUT/songs/beyonce-halo.dfpwm" | tr -d " ")" ]'
-check "dfpwm duration ~5s" '[ "$(jq -r ".[] | select(.id == \"beyonce-halo\") | .duration" "$L")" = 5 ]'
+run "https://www.youtube.com/playlist?list=PL1" "beyonce halo" \
+    "https://open.spotify.com/playlist/xyz" "$WORK/in/Some Band - Local Song.wav" "$WORK/in/tagged.mp3" \
+    "$WORK/in/hyphens.mp3"
+rc=$?; check "exits 0" '[ $rc -eq 0 ]'
+check "8 songs written" '[ "$(songs)" = 8 ]'
+check "no library or manifest files" '[ -z "$(find "$OUT" -type f ! -name "*.dfpwm")" ]'
+check "youtube title cleaned + artist split" 'has "Rick Astley__Never Gonna Give You Up.dfpwm"'
+check "youtube music track/artist used" 'has "Daft Punk__One More Time.dfpwm"'
+check "search result, en dash split, [Lyrics] removed, accent kept" 'has "Beyoncé__Halo.dfpwm"'
+check "spotify metadata" 'has "Artist A, Artist B__Song spTrack0001.dfpwm"'
+check "local file name split" 'has "Some Band__Local Song.dfpwm"'
+check "local tags read" 'has "Tagged Artist__Tagged Title.dfpwm"'
+check "hyphens in artist and title kept" 'has "Simon - Garfunkel__The Boxer - Live.dfpwm"'
+check "bytes = 6000/sec" '[ "$(size_of "Beyoncé__Halo.dfpwm")" -gt 24000 ] && [ "$(size_of "Beyoncé__Halo.dfpwm")" -le 30000 ]'
+check "songs are in drop-001" '[ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 8 ]'
+check "temp files cleaned up" '[ -z "$(ls -A "$OUT" | grep -v "^drop-")" ]'
 
-echo "add: duplicates are skipped"
-run add "$WORK/in/list.txt" "https://open.spotify.com/album/abc" "$WORK/in/tagged.mp3"
-check "still 7 songs" '[ "$(jq length "$L")" = 7 ]'
+echo "convert: songs already in a drop folder are skipped"
+run "$WORK/in/list.txt" "https://open.spotify.com/album/abc" "$WORK/in/tagged.mp3"
+check "still 8 songs" '[ "$(songs)" = 8 ]'
+check "no new drop folder" '[ ! -d "$OUT/drop-002" ]'
 
-echo "add: too-long songs are skipped"
-run --max-minutes 2 add "$WORK/in/long.wav"
-check "long song skipped" '[ "$(jq length "$L")" = 7 ]'
+echo "convert: too-long songs are skipped"
+run --max-minutes 2 "$WORK/in/long.wav"
+check "long song skipped" '[ "$(songs)" = 8 ]'
 
-echo "pack"
-# Tiny limits so the test exercises several batches and disks.
-PK="--batch-bytes 70000 --disk-bytes 150000 --disk-reserve 10000"
-# shellcheck disable=SC2086
-run $PK pack
-rc=$?; check "pack exits 0" '[ $rc -eq 0 ]'
-check "every song has disk + batch" 'jq -e "all(.[]; .disk != null and .batch != null)" "$L" >/dev/null'
-check "more than one disk" '[ "$(jq "[.[].disk] | unique | length" "$L")" -gt 1 ]'
-check "every batch dir has a manifest" \
-  '[ "$(ls -d "$OUT"/upload/disk-*/batch-* | wc -l)" = "$(ls "$OUT"/upload/disk-*/batch-*/manifest-*.json | wc -l)" ]'
+echo "convert: drop folders stay under the limits"
+OUT="$WORK/small"
+for i in 1 2 3 4 5; do tone "$WORK/in/Band $i - Tune $i.wav" 4 $((300 + i * 50)); done
+run --drop-bytes 70000 --drop-files 2 "$WORK/in"/Band*.wav
+rc=$?; check "exits 0" '[ $rc -eq 0 ]'
+check "5 songs" '[ "$(songs)" = 5 ]'
+check "split into several drops" '[ "$(ls -d "$OUT"/drop-* | wc -l | tr -d " ")" -ge 3 ]'
 ok_limits=1
-for b in "$OUT"/upload/disk-*/batch-*; do
-  t=$(cat "$b"/* | wc -c); [ "$t" -lt 70000 ] || ok_limits=0
+for b in "$OUT"/drop-*; do
+  t=$(cat "$b"/* | wc -c); n=$(ls "$b" | wc -l)
+  [ "$t" -lt 70000 ] && [ "$n" -le 2 ] || ok_limits=0
 done
-check "every batch below --batch-bytes" '[ $ok_limits = 1 ]'
-check "manifest lists only its batch" \
-  'f=$(ls "$OUT"/upload/disk-001/batch-01/manifest-01.json); [ "$(jq length "$f")" = "$(ls "$OUT"/upload/disk-001/batch-01/*.dfpwm | wc -l | tr -d " ")" ]'
-check "manifest is Latin-1 (é is one byte)" \
-  'grep -l "Beyonc" "$OUT"/upload/*/*/manifest-*.json | xargs cat | LC_ALL=C grep -q "$(printf "Beyonc\351")"'
-check "manifest has the agreed fields" \
-  'iconv -f ISO-8859-1 -t UTF-8 "$OUT/upload/disk-001/batch-01/manifest-01.json" | jq -e "all(.[]; has(\"id\") and has(\"file\") and has(\"title\") and has(\"artist\") and has(\"album\") and has(\"duration\") and has(\"bytes\") and has(\"disk\"))" >/dev/null'
-
-echo "pack: incremental, existing assignments stay put"
-before=$(jq -c '[.[] | [.id, .disk, .batch]]' "$L")
+check "every drop below --drop-bytes and --drop-files" '[ $ok_limits = 1 ]'
+before=$(ls -d "$OUT"/drop-* | wc -l | tr -d ' ')
 tone "$WORK/in/New Artist - New Song.wav" 3 880
-run add "$WORK/in/New Artist - New Song.wav"
-# shellcheck disable=SC2086
-run $PK pack
-after=$(jq -c '[.[] | [.id, .disk, .batch]] | .[0:7]' "$L")
-check "old songs did not move" '[ "$before" = "$after" ]'
-check "new song packed" 'jq -e ".[-1].id == \"new-artist-new-song\" and .[-1].disk != null" "$L" >/dev/null'
+run "$WORK/in/New Artist - New Song.wav"
+check "a later run starts a new drop folder" \
+  '[ "$(ls -d "$OUT"/drop-* | wc -l | tr -d " ")" = $((before + 1)) ] && [ -f "$OUT/$(printf "drop-%03d" $((before + 1)))/New Artist__New Song.dfpwm" ]'
 
-echo "list"
-check "list runs" 'run list | tail -1 | grep -q "^8 songs"'
+echo "options"
+check "old 'add' subcommand still works" 'run add "$WORK/in/tagged.mp3"'
+check "'pack' explains it is gone" '! run pack 2>/dev/null'
 
 echo
 echo "$PASS passed, $FAILS failed"

@@ -4,6 +4,7 @@ local U = require("master.util")
 local L = require("master.library")
 local P = require("master.player")
 local N = require("master.net")
+local I = require("master.ingest")
 
 local Cmd = {}
 Cmd.actions = {}                         -- rescan / installer / gps_disk / show_key (set by main and console)
@@ -150,7 +151,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
-    say("Other:     status, scan [full], installer, gpsdisk, key")
+    say("Other:     status, scan [full], upload, installer, gpsdisk, key")
     say("<song> is words to search for, or a number from the last list. <spk> is an ID or name.")
     say("Up/Down recall earlier commands; Tab completes. 'help <command>' for more.")
 end)
@@ -367,6 +368,16 @@ def("scan", "scan [full]", "Read new floppies; 'full' re-reads every floppy.", f
     local full = args[1] and args[1]:lower() == "full"
     Cmd.actions.rescan(full)
     say(full and "Re-reading every floppy..." or "Scanning for new floppies...")
+end)
+
+def("upload", "upload", "Show songs waiting in /upload and try to file them onto floppies now.", function()
+    if I.pending == 0 then
+        say("Nothing waiting. Drop .dfpwm files on this screen to add songs.")
+    else
+        say("%d song%s waiting in /upload%s. Trying again now...", I.pending, I.pending == 1 and "" or "s",
+            I.problem and (": " .. I.problem) or "")
+    end
+    Cmd.actions.upload()
 end)
 
 def("installer", "installer", "Write a speaker installer floppy.", function()

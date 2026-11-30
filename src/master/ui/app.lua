@@ -108,6 +108,9 @@ local function status_text(with_toast)
     if I.busy then return I.last or "Importing...", false end
     if with_toast and A.toast and U.epoch() < A.toast_until then return A.toast, false end
     if P.error then return P.error, true end
+    if I.pending > 0 and I.problem then
+        return ("%d song%s waiting: %s"):format(I.pending, I.pending == 1 and "" or "s", I.problem), true
+    end
     if Ch.status ~= "idle" then return Ch.status, false end
     return nil
 end

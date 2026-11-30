@@ -1,9 +1,9 @@
 -- Song library: an index of every song on every floppy, cached on the master.
 --
--- Each floppy holds <id>.dfpwm files at its root plus JSON manifests (songs.json / manifest-NN.json),
--- each a JSON array of {id, file, title, artist, album, duration, bytes, disk}. Floppies are labelled
--- "jb-NNN" from the manifest's disk number. Files without a manifest entry are still indexed using
--- their filename as the title.
+-- Each floppy holds "Artist__Title.dfpwm" files at its root (see L.parse_filename). Floppies written
+-- by older versions may also hold JSON manifests (songs.json / manifest-NN.json, arrays of
+-- {id, file, title, artist, album, duration, bytes, disk}); those are still read and win over the
+-- file name. Floppies are labelled "jb-NNN".
 local U = require("master.util")
 local proto = require("shared.proto")
 
@@ -53,13 +53,35 @@ function L.save()
     U.save_table(DB, { songs = songs, disks = L.disks, nbt = L.nbt })
 end
 
-local function title_from_file(name)
-    local base = name:gsub("%.dfpwm$", "")
-    local artist, title = base:match("^(.-)%s+%-%s+(.+)$")
-    if not artist then artist, title = base:match("^(.-)__(.+)$") end
-    title = (title or base):gsub("[_]", " ")
-    artist = artist and artist:gsub("[_]", " ") or ""
+--- Artist and title from a song's file name:
+--   "Artist__Title.dfpwm"   what the converter writes; hyphens anywhere stay as they are
+--   "Artist - Title.dfpwm"  for files named by hand; split on the first " - "
+--   "Title.dfpwm"           no artist
+-- Underscores become spaces.
+function L.parse_filename(name)
+    local base = name:gsub("%.[dD][fF][pP][wW][mM]$", "")
+    local artist, title = base:match("^(.-)__(.+)$")
+    if not artist then artist, title = base:match("^(.-)%s+%-%s+(.+)$") end
+    local function clean(s)
+        return ((s or ""):gsub("_", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+    end
+    title, artist = clean(title or base), clean(artist)
+    if title == "" then title = clean(base) end
     return title, artist
+end
+local title_from_file = L.parse_filename
+
+--- Key used to spot the same song twice: artist and title, lowercased, without spaces or punctuation.
+function L.song_key(artist, title)
+    local function n(s) return ((s or ""):lower():gsub("[%s%p]", "")) end
+    return n(artist) .. "\0" .. n(title)
+end
+
+--- Set of the keys of every song in the library.
+function L.key_set()
+    local set = {}
+    for _, s in ipairs(L.songs) do set[L.song_key(s.artist, s.title)] = s end
+    return set
 end
 
 local function str(v)

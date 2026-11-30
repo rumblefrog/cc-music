@@ -207,6 +207,44 @@ do
     check(S.peek(p.id).id ~= p.id, "never deals the song that is already playing")
 end
 
+---------------------------------------------------------------------------
+print("\n[unit] song file names: artist, title and duplicates")
+do
+    for _, m in ipairs({ "master.util", "master.library", "master.changer", "master.ingest" }) do package.loaded[m] = nil end
+    local Lib = require("master.library")
+    local Ing = require("master.ingest")
+    local cases = {
+        { "Daft Punk__One More Time.dfpwm", "Daft Punk", "One More Time" },
+        { "Daft Punk__One More Time - Remix.dfpwm", "Daft Punk", "One More Time - Remix" },
+        { "Simon - Garfunkel__The Boxer - Live.dfpwm", "Simon - Garfunkel", "The Boxer - Live" },
+        { "Jay-Z__99 Problems.dfpwm", "Jay-Z", "99 Problems" },
+        { "Daft Punk - One More Time - Remix.dfpwm", "Daft Punk", "One More Time - Remix" },
+        { "a-ha - Take On Me.dfpwm", "a-ha", "Take On Me" },
+        { "Take-Off.dfpwm", "", "Take-Off" },
+        { "Just A Title.dfpwm", "", "Just A Title" },
+        { "delta_track.dfpwm", "", "delta track" },
+        { "Beyonc\233__Halo.DFPWM", "Beyonc\233", "Halo" },
+    }
+    for _, c in ipairs(cases) do
+        local t, a = Lib.parse_filename(c[1])
+        check(a == c[2] and t == c[3], "file name " .. c[1], ("artist %q, title %q"):format(a, t))
+    end
+    local trips = { { "Simon - Garfunkel", "The Boxer - Live" }, { "Jay-Z", "Big Pimpin' - Remix" },
+        { "", "Song - Part 2" }, { "Weird__Artist", "Under_score" } }
+    for _, c in ipairs(trips) do
+        local name = Ing.name_for(c[1], c[2])
+        local t, a = Lib.parse_filename(name)
+        check(a == c[1]:gsub("_+", " ") and t == c[2]:gsub("_+", " "), "round trip " .. name, ("%q / %q"):format(a, t))
+    end
+    check(Ing.name_for("AC/DC", "Back In Black?") == "ACDC__Back In Black.dfpwm", "unsafe characters dropped",
+        Ing.name_for("AC/DC", "Back In Black?"))
+    check(Lib.song_key("Daft Punk", "One More Time") == Lib.song_key("daft punk", "One more time!"),
+        "duplicate check ignores case and punctuation")
+    check(Lib.song_key("Daft Punk", "One More Time") ~= Lib.song_key("Daft Punk", "One More Time (Live)"),
+        "a live version is not a duplicate")
+    for _, m in ipairs({ "master.util", "master.library", "master.changer", "master.ingest" }) do package.loaded[m] = nil end
+end
+
 local function rand_bytes(n, seed)
     math.randomseed(seed)
     local t = {}
@@ -256,6 +294,8 @@ disk2.fs.files["songs.json"] = manifest({ songs[3] })
 local disk3 = sim:new_disk(nil); disk3.id = 103 -- unlabelled, no manifest at all
 disk3.fs.files["delta_track.dfpwm"] = songs[4].data
 local blank1, blank2 = sim:new_disk(nil), sim:new_disk(nil)
+-- Small floppies so the upload test has to spread songs over several (the master keeps 64 KiB free).
+disk1.fs.capacity, disk2.fs.capacity, disk3.fs.capacity = 140000, 85000, 120000
 
 local chest = sim:make_chest("minecraft:chest_0", 27)
 chest.slots[1], chest.slots[2], chest.slots[3], chest.slots[5], chest.slots[6] = disk1, disk2, disk3, blank1, blank2
@@ -450,9 +490,7 @@ dofile("tests/late_join.lua")({ check = check, Sim = Sim, master_src = master_sr
     ref_decoder = ref_decoder, rand_bytes = rand_bytes })
 
 ---------------------------------------------------------------------------
-print("\n[integration] drag-and-drop import")
-local echo = { id = "echo", file = "echo.dfpwm", title = "Echo Ending", artist = "Eve", bytes = 9000, disk = 4 }
-echo.data = rand_bytes(echo.bytes, 77)
+print("\n[integration] uploads: drop .dfpwm files and the master files them away")
 local function handle(name, data)
     local pos = 1
     return {
@@ -463,12 +501,65 @@ local function handle(name, data)
         close = function() end,
     }
 end
-local files = { handle("echo.dfpwm", echo.data), handle("manifest-01.json", manifest({ echo })) }
-sim:queue(master, "file_transfer", { getFiles = function() return files end })
-check(sim:run_until(function() return mon_has("5 songs on 4 floppies") end, 20000), "dropped song was written to a new floppy and indexed")
-local found
-for _, d in ipairs({ blank1, blank2 }) do if d.label == "jb-004" then found = d end end
-check(found and found.fs.files["echo.dfpwm"] == echo.data, "new floppy jb-004 holds the file")
+local function drop(list)
+    local files = {}
+    for i, f in ipairs(list) do files[i] = handle(f[1], f[2]) end
+    sim:queue(master, "file_transfer", { getFiles = function() return files end })
+end
+local function staged()
+    local n = 0
+    for k in pairs(master.root.files) do if k:match("^upload/") then n = n + 1 end end
+    return n
+end
+local function holder(name)
+    for _, d in ipairs({ disk1, disk2, disk3, blank1, blank2 }) do
+        if d.fs.files[name] then return d end
+    end
+end
+local echo = { title = "Echo Ending", data = rand_bytes(9000, 77) }
+local foxtrot = rand_bytes(15000, 78)
+local golf = rand_bytes(12000, 79)
+local hotel = rand_bytes(6000, 80)
+drop({
+    { "Eve__Echo Ending.dfpwm", echo.data },                  -- what the converter writes
+    { "Foo Fighters - Bar - Remix.dfpwm", foxtrot },          -- named by hand, hyphen in the title
+    { "Simon - Garfunkel__Song - Live.dfpwm", golf },         -- hyphens in the artist and the title
+    { "hotel.dfpwm", hotel },                                 -- old converter: title from its manifest
+    { "manifest-07.json", '[{"id":"hotel","file":"hotel.dfpwm","title":"Hotel Room","artist":"Hal","disk":7}]' },
+    { "Ann Artist__Alpha Song.dfpwm", rand_bytes(5000, 81) }, -- already in the library
+    { "Eve - Echo Ending.dfpwm", rand_bytes(9000, 82) },      -- same song twice in one drop
+})
+check(sim:run_until(function() return mon_has("8 songs on 4 floppies") end, 30000), "four new songs filed, duplicates skipped",
+    table.concat(mon.rows, "\n"):sub(1, 600))
+local d_fox, d_golf, d_echo, d_hotel = holder("Foo Fighters - Bar - Remix.dfpwm"), holder("Simon - Garfunkel__Song - Live.dfpwm"),
+    holder("Eve__Echo Ending.dfpwm"), holder("Hal__Hotel Room.dfpwm")
+check(d_fox == disk1, "the biggest song went onto the fullest floppy with room", d_fox and d_fox.label)
+check(d_golf == disk3 and d_echo == disk3, "the next songs went onto the next fullest floppy",
+    (d_golf and d_golf.label or "-") .. " " .. (d_echo and d_echo.label or "-"))
+check(d_hotel and d_hotel.label == "jb-004" and (d_hotel == blank1 or d_hotel == blank2),
+    "a blank floppy from the chest became jb-004 when nothing else had room", d_hotel and d_hotel.label)
+check(d_echo and d_echo.fs.files["Eve__Echo Ending.dfpwm"] == echo.data, "file written intact")
+check(not holder("Ann Artist__Alpha Song.dfpwm") and not holder("Eve - Echo Ending.dfpwm"), "duplicates were not written")
+check(staged() == 0, "nothing left in /upload")
+check(mon_has("Bar - Remix") and mon_has("Song - Live") and mon_has("Hotel Room"), "titles keep their hyphens")
+check(mon_has("Simon - Garfunkel") and mon_has("Foo Fighters"), "artists parsed")
+
+-- No room anywhere: the song waits in /upload until a blank floppy shows up.
+local spare = blank1.label and blank2 or blank1
+spare.fs.capacity = 20000 -- too small for anything
+d_hotel.fs.capacity = 20000
+local india = rand_bytes(30000, 83)
+drop({ { "Ivy__Long Song.dfpwm", india } })
+check(sim:run_until(function() return mon_has("1 song") and mon_has("waiting:") end, 20000), "a song that fits nowhere waits in /upload",
+    table.concat(mon.rows, "\n"):sub(1, 600))
+check(staged() == 1, "it is kept on the master meanwhile")
+local fresh = sim:new_disk(nil)
+chest.slots[20] = fresh
+for ch in ("upload"):gmatch(".") do sim:queue(master, "char", ch) end
+sim:queue(master, "key", 257)
+check(sim:run_until(function() return fresh.fs.files["Ivy__Long Song.dfpwm"] == india end, 20000),
+    "after adding a blank floppy, 'upload' files it", fresh.label)
+check(staged() == 0 and sim:run_until(function() return mon_has("9 songs on") end, 5000), "and indexes it")
 
 ---------------------------------------------------------------------------
 print("\n[integration] transport controls")
