@@ -253,6 +253,14 @@ or a player walking into its chunk) receives the next chunk, waits for its slot 
 Each chunk also carries the DFPWM decoder's state at its first sample, so that late speaker decodes
 exactly the same samples as the speakers that heard the song from the start.
 
+Speakers also keep themselves on that schedule. Each one watches when the server actually sends its
+audio to players (the `speaker_audio_empty` event), the same way CC:Tweaked tracks it. Audio can go
+out later than planned when a speaker block ticks before its computer has queued the first chunk (a
+tick late), or when the server stalls for longer than the half second of audio players hold (a gap).
+When that happens the speaker drops what it is behind by from its next chunk. Speakers that were
+playing through a lag spike line back up within a couple of seconds, and a speaker that joins later
+plays in step with them without a pause and resume.
+
 **Security.** Every message is signed with HMAC-SHA256 using a key only your master and speakers
 know. Speakers drop anything with a bad signature, an old sequence number, or a timestamp more than
 15 seconds off, so other players can't inject audio, replay recorded traffic, or push code. The

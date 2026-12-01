@@ -734,10 +734,11 @@ local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
 local display = require("speaker.display")
 
-local BUILD = "9c64bd55"   -- replaced by the build script with a hash of this file
+local BUILD = "3ce03c10"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
 local KEY_PATH = "/.jukebox/key"
 local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
+local LAG_TOL_MS = 20               -- how far one speaker's audio may sit off the master's timeline
 local HELLO_EVERY = 5               -- seconds between presence announcements
 local MASTER_TIMEOUT_MS = 15000
 
@@ -854,7 +855,7 @@ local function find_peripherals()
     if modem then modem.open(ctx.channel) end
     speakers = {}
     for _, name in ipairs(peripheral.getNames()) do
-        if peripheral.hasType(name, "speaker") then speakers[#speakers + 1] = { name = name, p = peripheral.wrap(name) } end
+        if peripheral.hasType(name, "speaker") then speakers[#speakers + 1] = { name = name, p = peripheral.wrap(name), handed = {} } end
     end
     display.attach()
 end
@@ -862,7 +863,8 @@ end
 ---------------------------------------------------------------------------
 -- Playback state
 ---------------------------------------------------------------------------
-local queue = {}            -- decoded chunks waiting to be pushed: {pcm, play_at, dur, stream, idx, vol, done={}}
+local queue = {}            -- decoded chunks waiting to be pushed: {pcm, play_at, dur, ends, stream, idx, vol, done={}}
+                            -- ends = when the chunk's last sample is due on the master's timeline
 local expected_end = nil    -- epoch ms at which the audio we've pushed so far finishes playing
 local decoder, dec_stream, dec_idx = nil, nil, nil
 local wait_timer = nil
@@ -874,8 +876,16 @@ local last_error = nil
 local dirty = true
 local redraw_display = true
 
+-- Each speaker peripheral also tracks where its audio really is (see heard_sent below):
+--   s.sent_end  when the clients will have played everything the server has sent (epoch ms), mirroring
+--               CC:Tweaked's own bookkeeping for the speaker
+--   s.handed    { dur } of each chunk handed to playAudio, oldest first, until the server sends it
+--               (each send fires one speaker_audio_empty; the next chunk can be handed over before that
+--               event is handled, so this is a queue)
+local function reset_tracking(s) s.sent_end, s.handed, s.blocked_since = nil, {}, nil end
+
 local function stop_all()
-    for _, s in ipairs(speakers) do pcall(s.p.stop) end
+    for _, s in ipairs(speakers) do pcall(s.p.stop); reset_tracking(s) end
     queue = {}
     expected_end = nil
     decoder, dec_stream, dec_idx = nil, nil, nil
@@ -934,6 +944,55 @@ local function prepare(c, now)
     return "ok"
 end
 
+-- The server just sent speaker `s` the chunk it was holding (it fires speaker_audio_empty right after).
+-- Clients play what they are sent back to back, so it ends at the later of now and the end of what they
+-- already had, plus its length. That is how CC:Tweaked schedules it, and watching it is the only way to
+-- see audio that went out late: a speaker block that ticked before this computer had queued its first
+-- chunk sends it a tick later, and a server stall longer than the clients' half second of audio leaves
+-- a gap. Either would leave this speaker behind the others for good; audio_for catches it up.
+local function heard_sent(s)
+    local w = table.remove(s.handed, 1)
+    if not w then return end
+    local now = epoch()
+    s.sent_end = math.max(now, s.sent_end or now) + w.dur
+end
+
+-- The audio for speaker `s` from chunk `c`. Handed over now, it would end when everything already
+-- sent and handed to this speaker has played (or, if it has run dry, from now), plus its own length.
+-- If that is later than the master's timeline says, drop the difference from the front of the chunk;
+-- if earlier, lead with silence. Returns nil when the whole chunk should be skipped.
+local function audio_for(s, c, now)
+    local at = math.max(s.sent_end or now, now)
+    for _, w in ipairs(s.handed) do at = at + w.dur end
+    local lag = at + c.dur - c.ends
+    if lag <= LAG_TOL_MS and lag >= -LAG_TOL_MS then return c.pcm end
+    local n = floor(lag * proto.SAMPLES_PER_MS + 0.5)
+    if n >= #c.pcm then return nil end
+    if n > 0 then return trim(c.pcm, n) end
+    return pad(c.pcm, -n)
+end
+
+-- Hand chunk `c` to speaker `s`. Returns true once it is dealt with, false to try again after the
+-- next speaker_audio_empty.
+local function feed(s, c, vol, now)
+    if #s.handed > 0 and s.sent_end and s.sent_end < now then
+        -- The clients ran dry while the server still holds our last chunk (a stall). CC:Tweaked would
+        -- throw that chunk away if we handed it another now, so wait for it to be sent. It goes out
+        -- within a tick or two; if we have been waiting for seconds, the event was lost.
+        s.blocked_since = s.blocked_since or now
+        if now - s.blocked_since < 3000 then return false end
+        reset_tracking(s)
+    end
+    s.blocked_since = nil
+    local pcm = audio_for(s, c, now)
+    if not pcm then return true end   -- behind by more than this whole chunk: skip it
+    local ok, res = pcall(s.p.playAudio, pcm, vol)
+    if not ok then last_error = tostring(res); return true end
+    if not res then return false end  -- still holding the previous chunk
+    s.handed[#s.handed + 1] = { dur = #pcm / proto.SAMPLES_PER_MS }
+    return true
+end
+
 -- Push as many queued chunks into the speakers as they will take, respecting play times.
 local function pump()
     while queue[1] do
@@ -951,10 +1010,7 @@ local function pump()
             local all = true
             for _, s in ipairs(speakers) do
                 if not c.done[s.name] then
-                    local ok, res = pcall(s.p.playAudio, c.pcm, vol)
-                    if ok and res then c.done[s.name] = true
-                    elseif not ok then last_error = tostring(res); c.done[s.name] = true
-                    else all = false end
+                    if feed(s, c, vol, now) then c.done[s.name] = true else all = false end
                 end
             end
             if not all then return end -- wait for speaker_audio_empty
@@ -1017,7 +1073,8 @@ local function handle(msg)
         dec_stream, dec_idx = stream, idx
         local pcm = decoder(msg[3])
         if #pcm == 0 then return end
-        queue[#queue + 1] = { pcm = pcm, play_at = play_at, dur = #pcm / proto.SAMPLES_PER_MS,
+        local dur = #pcm / proto.SAMPLES_PER_MS
+        queue[#queue + 1] = { pcm = pcm, play_at = play_at, dur = dur, ends = play_at + dur,
             stream = stream, idx = idx, vol = vol, done = {} }
         pump()
     elseif kind == proto.STOP then
@@ -1125,6 +1182,7 @@ while true do
             if not ok then last_error = tostring(err); dirty = true end
         end
     elseif name == "speaker_audio_empty" then
+        for _, s in ipairs(speakers) do if s.name == ev[2] then heard_sent(s) end end
         pump()
     elseif name == "timer" then
         if ev[2] == wait_timer then

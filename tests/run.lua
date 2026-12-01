@@ -482,6 +482,10 @@ print("\n[integration] late joiners at many points in a song")
 dofile("tests/late_join.lua")({ check = check, Sim = Sim, master_src = master_src, speaker_src = speaker_baked,
     ref_decoder = ref_decoder, rand_bytes = rand_bytes })
 
+print("\n[integration] speakers stay on the master's timeline through lag spikes and tick races")
+dofile("tests/server_timing.lua")({ check = check, Sim = Sim, master_src = master_src, speaker_src = speaker_baked,
+    ref_decoder = ref_decoder, rand_bytes = rand_bytes })
+
 ---------------------------------------------------------------------------
 print("\n[integration] uploads: drop .dfpwm files and the master files them away")
 local function handle(name, data)
