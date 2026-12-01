@@ -664,12 +664,9 @@ do
     local disk = sim3:new_disk("jb-001"); disk.id = 301
     local list = {}
     for i = 1, 20 do
-        local id = ("s%02d"):format(i)
-        local rec = { id = id, file = id .. ".dfpwm", title = ("Song %02d"):format(i), artist = "Band " .. (i % 4), bytes = 60000, disk = 1 }
-        list[i] = rec
-        disk.fs.files[rec.file] = ("\170"):rep(60000)
+        list[i] = ("Band %d__Song %02d.dfpwm"):format(i % 4, i)
+        disk.fs.files[list[i]] = ("\170"):rep(60000)
     end
-    disk.fs.files["songs.json"] = manifest(list)
     local ch = sim3:make_chest("minecraft:chest_0", 27); ch.slots[1] = disk
     sim3:make_drive("drive_0")
     local m3 = sim3:add_computer({ id = 1 })
