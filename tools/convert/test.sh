@@ -147,20 +147,6 @@ run "$WORK/in/New Artist - New Song.wav"
 check "a later run starts a new drop folder" \
   '[ "$(ls -d "$OUT"/drop-* | wc -l | tr -d " ")" = $((before + 1)) ] && [ -f "$OUT/$(printf "drop-%03d" $((before + 1)))/New Artist__New Song.dfpwm" ]'
 
-echo "interactive: one input per line, shared drop folders"
-OUT="$WORK/inter"
-tone "$WORK/in/Prompt Band - First.wav" 2 600
-tone "$WORK/in/second song.wav" 2 650
-printf 'help\n%s\n"%s"\n--trim\nstatus\n%s\nquit\nnever read.wav\n' \
-  "$WORK/in/Prompt Band - First.wav" "$WORK/in/second song.wav" "$WORK/in/Prompt Band - First.wav" \
-  | run -i > "$WORK/inter.log" 2>&1
-rc=$?; check "exits 0" '[ $rc -eq 0 ]'
-check "2 songs, both in drop-001" '[ "$(songs)" = 2 ] && [ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 2 ]'
-check "quoted path accepted" 'has "second song.dfpwm"'
-check "options at the prompt are refused" 'grep -q "options go on the command line" "$WORK/inter.log"'
-check "temp files cleaned up" '[ -z "$(ls -A "$OUT" | grep -v "^drop-")" ]'
-check "inputs and -i together are refused" '! run -i "$WORK/in/second song.wav" 2>/dev/null </dev/null'
-
 echo "options"
 check "unknown options are refused" '! run --batch-bytes 5 "$WORK/in/tagged.mp3" 2>/dev/null'
 

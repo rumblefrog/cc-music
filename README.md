@@ -30,8 +30,7 @@ docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert "daft pu
 ```
 
 It takes the same inputs as the script: YouTube or Spotify links, search terms, and audio files or
-folders inside the current folder. Leave the inputs out for a prompt where you can add songs one after
-another. See [tools/convert/README.md](tools/convert/README.md#with-docker).
+folders inside the current folder. See [tools/convert/README.md](tools/convert/README.md#with-docker).
 
 Quick start:
 

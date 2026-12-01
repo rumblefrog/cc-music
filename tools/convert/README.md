@@ -26,14 +26,6 @@ search terms, files and `.txt` lists, exactly as in the examples below. The
 image has ffmpeg, jq, yt-dlp (with deno, which it needs for YouTube) and spotdl,
 for amd64 and arm64 (Apple Silicon, Raspberry Pi).
 
-For a longer session, leave out the inputs and you get a prompt where you can
-paste links, search terms and paths one after another (see
-[Interactive mode](#interactive-mode)):
-
-```sh
-docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert
-```
-
 To type less, make an alias (single quotes, so `$PWD` is read each time):
 
 ```sh
@@ -99,34 +91,6 @@ cd tools/convert
 
 With Docker, use the `ccm-convert` alias from above (or the full
 `docker run ...` command) in place of `./ccm-convert.sh`, from any folder.
-
-## Interactive mode
-
-Run it without inputs (`./ccm-convert.sh`, or `docker run --rm -it ...` with
-nothing after the image name) and it opens a prompt instead. Each line is one
-input, the same kinds as on the command line, and it is converted straight
-away:
-
-```
-ccm-convert 2.1.0: songs go to ./upload
-Paste a link, type search terms or a path. "help" for more, "quit" or Ctrl-D to finish.
-ccm> https://www.youtube.com/playlist?list=PL...
-ccm> daft punk one more time
-ccm> ~/Music/some-album/
-ccm> quit
-```
-
-Songs from every line go into the same drop folders, which fill up as you go.
-`status` shows the totals so far, and `quit`, Ctrl-D or Ctrl-C at the prompt
-ends the session and lists the drop folders. Ctrl-C while something is
-converting stops that one input (a playlist stops after the current song) and
-gives you the prompt back; songs already converted are kept. Paths dragged into
-the terminal work, with or without the quotes and backslashes the terminal
-adds, and the arrow keys edit the line and bring back earlier lines.
-
-Options still go on the command line, before the session starts:
-`./ccm-convert.sh --trim`. Use `-i` to read inputs from a pipe instead of a
-terminal.
 
 Songs land in `./upload` (change it with `-o DIR` or `CCM_OUT=DIR`), split
 into drop folders:
@@ -201,7 +165,6 @@ before you upload it.
     --search-prefix P  how plain text is searched (default ytsearch1:)
     --drop-bytes N     upload limit per drop folder in bytes, exclusive (default 15900000)
     --drop-files N     files per drop folder (default 32)
--i, --interactive      read inputs at a prompt (the default with no inputs in a terminal)
 -q, --quiet            less output
 ```
 

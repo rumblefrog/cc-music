@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-VERSION="2.1.0"
+VERSION="2.0.0"
 
 # ---------------------------------------------------------------- defaults --
 OUT_DIR="${CCM_OUT:-./upload}"
@@ -28,8 +28,6 @@ ARTIST_MAX=40               # longest artist part of a file name (characters)
 NAME_MAX=120                # longest file name; CC:Tweaked rejects drops with names over 128
 SEARCH_PREFIX="ytsearch1:"  # how bare search terms are resolved
 QUIET=0
-INTERACTIVE=0
-INTERRUPTED=0               # set by Ctrl-C in interactive mode
 
 SAMPLE_RATE=48000
 BYTES_PER_SEC=6000          # DFPWM is 1 bit per sample: 48000 / 8
@@ -194,7 +192,6 @@ ADDED=0; SKIPPED=0; FAILED=0
 # register <media file> <metadata json: {title, artist, source_key}>
 register() {
   local media="$1" meta="$2" key title artist label name where tmpout bytes dur max_bytes
-  [ "$INTERRUPTED" = 1 ] && return 0
   key=$(printf '%s' "$meta" | jq -r '.source_key')
   title=$(printf '%s' "$meta" | jq -r '.title // ""')
   artist=$(printf '%s' "$meta" | jq -r '.artist // ""')
@@ -208,7 +205,6 @@ register() {
 
   tmpout="$TMP_ROOT/convert.dfpwm"
   if ! to_dfpwm "$media" "$tmpout"; then
-    if [ "$INTERRUPTED" = 1 ]; then rm -f "$tmpout"; return 0; fi
     err "ffmpeg failed on: $label"
     FAILED=$((FAILED + 1)); return 1
   fi
@@ -382,13 +378,15 @@ add_one() { # input
   esac
 }
 
-prepare() {
+convert_all() {
+  [ $# -gt 0 ] || die "nothing to convert. Give a URL, search terms, a file, a folder or a .txt list."
+  local in d n mb
+  for in in "$@"; do
+    case "$in" in -*) die "'$in' looks like an option; put options before the inputs (see -h)" ;; esac
+  done
   check_jq; check_ffmpeg
   make_tmp_root
-}
-
-summary() {
-  local d n mb
+  for in in "$@"; do add_one "$in"; done
   info "converted $ADDED, skipped $SKIPPED, failed $FAILED"
   if [ -n "$NEW_DROPS" ]; then
     log "New drop folders:"
@@ -404,88 +402,7 @@ DROPS
     log "folder (not the folder itself) and drag them onto its screen. The master puts them on"
     log "floppies and skips songs it already has. Delete the folders once they are uploaded."
   fi
-}
-
-convert_all() {
-  [ $# -gt 0 ] || die "nothing to convert. Give a URL, search terms, a file, a folder or a .txt list."
-  local in
-  for in in "$@"; do
-    case "$in" in -*) die "'$in' looks like an option; put options before the inputs (see -h)" ;; esac
-  done
-  prepare
-  for in in "$@"; do add_one "$in"; done
-  summary
   [ "$FAILED" -eq 0 ]
-}
-
-# ------------------------------------------------------------ interactive --
-# A prompt that takes one input per line, for longer sessions. Songs from all
-# lines share the drop folders, so they fill up as you go.
-interactive_help() {
-  cat >&2 <<HELP
-Enter one thing per line, the same inputs as on the command line:
-  a YouTube or Spotify link (video, playlist, album, track)
-  search terms, like: daft punk one more time
-  an audio file, a folder of them, or a .txt list (paths can be dragged in)
-Commands:
-  status    what has been converted so far
-  help      this text
-  quit      finish and list the drop folders (or Ctrl-D, or Ctrl-C at the prompt)
-Ctrl-C while a song or playlist is being converted stops it and returns to the prompt.
-HELP
-}
-
-# Undo what a terminal adds to a dragged-in path: surrounding quotes, or
-# backslashes before spaces and other characters. Also expand a leading ~/.
-unquote_input() {
-  local s="$1"
-  case "$s" in
-    \"*\") s="${s#\"}"; s="${s%\"}" ;;
-    \'*\') s="${s#\'}"; s="${s%\'}" ;;
-    *\\*) [ -e "$(printf '%s' "$s" | sed 's/\\\(.\)/\1/g')" ] && s=$(printf '%s' "$s" | sed 's/\\\(.\)/\1/g') ;;
-  esac
-  case "$s" in \~/*) s="$HOME/${s#\~/}" ;; esac
-  printf '%s' "$s"
-}
-
-interactive_finish() {
-  summary
-  [ "$FAILED" -eq 0 ]
-  exit
-}
-
-interactive() {
-  local line before_a before_s before_f
-  prepare
-  printf '%sccm-convert %s%s: songs go to %s\n' "$c_grn" "$VERSION" "$c_off" "$OUT_DIR" >&2
-  printf 'Paste a link, type search terms or a path. "help" for more, "quit" or Ctrl-D to finish.\n' >&2
-  while :; do
-    # Ctrl-C at the prompt finishes, like quit.
-    trap 'printf "\n" >&2; interactive_finish' INT
-    INTERRUPTED=0
-    if ! IFS= read -r -e -p "ccm> " line; then
-      printf '\n' >&2; break
-    fi
-    line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    [ -n "$line" ] || continue
-    history -s -- "$line" 2>/dev/null
-    case "$line" in
-      quit|exit|q|:q) break ;;
-      help|\?|:h) interactive_help; continue ;;
-      status) info "converted $ADDED, skipped $SKIPPED, failed $FAILED so far"; continue ;;
-      -*) err "options go on the command line, before starting: ccm-convert $line"; continue ;;
-    esac
-    # Ctrl-C while working: the download or ffmpeg gets the signal too and
-    # stops, the rest of this input is skipped, and the prompt comes back.
-    trap 'INTERRUPTED=1' INT
-    before_a=$ADDED; before_s=$SKIPPED; before_f=$FAILED
-    add_one "$(unquote_input "$line")"
-    if [ "$INTERRUPTED" = 1 ]; then
-      warn "interrupted; anything already converted is kept"
-    fi
-    info "$((ADDED - before_a)) converted, $((SKIPPED - before_s)) skipped, $((FAILED - before_f)) failed"
-  done
-  interactive_finish
 }
 
 # ------------------------------------------------------------------ main --
@@ -495,7 +412,6 @@ ccm-convert $VERSION: YouTube / Spotify / local audio -> DFPWM for CC:Tweaked
 
 Usage:
   $0 [options] <input>...
-  $0 [options]                 with no inputs in a terminal: interactive prompt
 
 Inputs (mix freely):
   https://www.youtube.com/watch?v=...     video, or a playlist / channel URL
@@ -515,8 +431,6 @@ Options:
       --search-prefix P  yt-dlp search used for plain-text inputs (default: ${SEARCH_PREFIX})
       --drop-bytes N     max bytes per drop folder, exclusive (default: ${DROP_BYTES})
       --drop-files N     max files per drop folder (default: ${DROP_FILES})
-  -i, --interactive      read inputs at a prompt, one per line (the default
-                         when there are no inputs and stdin is a terminal)
   -q, --quiet            less output
   -h, --help             this help
 
@@ -543,7 +457,6 @@ while [ $# -gt 0 ]; do
     --search-prefix)   SEARCH_PREFIX="${2:?}"; shift 2 ;;
     --drop-bytes)      DROP_BYTES="${2:?}"; shift 2 ;;
     --drop-files)      DROP_FILES="${2:?}"; shift 2 ;;
-    -i|--interactive)  INTERACTIVE=1; shift ;;
     -q|--quiet)        QUIET=1; shift ;;
     -h|--help)         usage; exit 0 ;;
     --version)         echo "$VERSION"; exit 0 ;;
@@ -557,9 +470,5 @@ for n in "$MAX_MINUTES" "$DROP_BYTES" "$DROP_FILES"; do
   case "$n" in ''|*[!0-9]*) die "expected a whole number, got '$n'" ;; esac
 done
 
-if [ "$INTERACTIVE" = 1 ] || { [ $# -eq 0 ] && [ -t 0 ]; }; then
-  [ $# -eq 0 ] || die "give inputs on the command line or at the prompt, not both"
-  interactive
-fi
 if [ $# -eq 0 ]; then usage; exit 1; fi
 convert_all "$@"
