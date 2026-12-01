@@ -20,24 +20,44 @@ tone() { # out seconds [freq]
   ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i "sine=frequency=${3:-440}:duration=$2" -ac 2 -ar 44100 "${@:4}" "$1"
 }
 
-# ---- stub yt-dlp: knows two "videos" plus a playlist of both -------------
+# ---- stub yt-dlp: a few "videos" and playlists of them --------------------
+# Each download takes a moment and records how many ran at once in
+# $WORK/peak, so the tests can tell whether --jobs runs them in parallel.
 cat > "$WORK/bin/yt-dlp" <<'STUB'
 #!/usr/bin/env bash
-out=""; archive=""; target=""
+out=""; archive=""; target=""; list=0; items=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     --download-archive) archive="$2"; shift 2 ;;
+    --playlist-items) items="$2"; shift 2 ;;
     -f|--match-filter) shift 2 ;;
+    -J|--flat-playlist) list=1; shift ;;
     -*) shift ;;
     *) target="$1"; shift ;;
   esac
 done
-dir=$(dirname "$out")
+W="${STUB_STATE:?}"
+url() { printf 'https://www.youtube.com/watch?v=%s' "$1"; }
+if [ "$list" = 1 ]; then
+  case "$target" in
+    *list=PL1*) jq -n --arg a "$(url vidAAAAAAA1)" --arg b "$(url vidBBBBBBB2)" \
+                  '{_type: "playlist", entries: [{url: $a}, {url: $b}]}' ;;
+    *list=PL8*) jq -n '{_type: "playlist", entries: [range(1; 9) | {url: ("https://www.youtube.com/watch?v=vidPAR0000" + tostring)}]}' ;;
+    *list=PLX*) jq -n '{_type: "playlist", entries: [{id: "x1"}, null, {id: "x2"}]}' ;;
+    *) echo "ERROR: [stub] cannot list $target" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+dir=$(dirname "${out:?}")
 n=0
 emit() { # id title uploader track artist secs
   if [ -n "$archive" ] && grep -qx "youtube $1" "$archive" 2>/dev/null; then
-    echo "[stub] $1 already in archive"; return; fi
+    echo "[download] $1: has already been recorded in the archive"; return; fi
+  mkdir "$W/run.$$" 2>/dev/null
+  c=$(ls -d "$W"/run.* | wc -l | tr -d ' ')
+  { [ -f "$W/peak" ] && [ "$(cat "$W/peak")" -ge "$c" ]; } || echo "$c" > "$W/peak"
+  sleep 1
   n=$((n + 1)); f=$(printf '%s/%05d' "$dir" "$n")
   ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i "sine=frequency=330:duration=$6" -c:a libopus "$f.webm"
   jq -n --arg id "$1" --arg t "$2" --arg u "$3" --arg tr "$4" --arg a "$5" --argjson d "$6" \
@@ -46,13 +66,28 @@ emit() { # id title uploader track artist secs
      + (if $tr != "" then {track: $tr} else {} end)
      + (if $a != "" then {artist: $a} else {} end)' > "$f.info.json"
   echo "youtube $1" >> "$archive"
+  rmdir "$W/run.$$"
 }
 case "$target" in
   *list=PL1*)
     emit vidAAAAAAA1 "Rick Astley - Never Gonna Give You Up (Official Music Video)" "Rick Astley" "" "" 7
     emit vidBBBBBBB2 "One More Time" "Daft Punk - Topic" "One More Time" "Daft Punk" 6 ;;
+  *list=PL8*)
+    for i in 1 2 3 4 5 6 7 8; do emit "vidPAR0000$i" "Parallel Band - Song $i" "u" "" "" 2; done ;;
+  *list=PLX*)
+    case "$items" in
+      1) emit x1 "Idx Band - First Item" "u" "" "" 2 ;;
+      3) emit x2 "Idx Band - Third Item" "u" "" "" 2 ;;
+      *) echo "ERROR: [stub] no item '$items'" >&2; exit 1 ;;
+    esac ;;
   *vidAAAAAAA1*)
     emit vidAAAAAAA1 "Rick Astley - Never Gonna Give You Up (Official Music Video)" "Rick Astley" "" "" 7 ;;
+  *vidBBBBBBB2*)
+    emit vidBBBBBBB2 "One More Time" "Daft Punk - Topic" "One More Time" "Daft Punk" 6 ;;
+  *vidPAR0000*)
+    i=${target##*vidPAR0000}; emit "vidPAR0000$i" "Parallel Band - Song $i" "u" "" "" 2 ;;
+  *vidGONE*)
+    echo "ERROR: [youtube] vidGONE: Video unavailable" >&2; exit 1 ;;
   ytsearch1:*)
     emit vidCCCCCCC3 "Beyoncé – Halo [Lyrics]" "lyricsChannel" "" "" 5 ;;
   *) echo "ERROR: unsupported URL $target" >&2; exit 1 ;;
@@ -86,6 +121,9 @@ printf '%s' "$recs" > "$save"
 STUB
 chmod +x "$WORK/bin/yt-dlp" "$WORK/bin/spotdl"
 export PATH="$WORK/bin:$PATH"
+export STUB_STATE="$WORK/state"; mkdir -p "$STUB_STATE"
+peak() { cat "$STUB_STATE/peak" 2>/dev/null || echo 0; }
+reset_peak() { rm -f "$STUB_STATE/peak"; }
 
 OUT="$WORK/upload"
 # TEST_VERBOSE=1 ./test.sh shows the converter's own output.
@@ -147,8 +185,51 @@ run "$WORK/in/New Artist - New Song.wav"
 check "a later run starts a new drop folder" \
   '[ "$(ls -d "$OUT"/drop-* | wc -l | tr -d " ")" = $((before + 1)) ] && [ -f "$OUT/$(printf "drop-%03d" $((before + 1)))/New Artist__New Song.dfpwm" ]'
 
+echo "jobs: playlist songs download at the same time"
+OUT="$WORK/par"
+reset_peak
+start=$(date +%s)
+run -j 4 "https://www.youtube.com/playlist?list=PL8"
+rc=$?; check "exits 0" '[ $rc -eq 0 ]'
+check "8 songs" '[ "$(songs)" = 8 ]'
+check "several downloads ran at once" '[ "$(peak)" -ge 2 ] && [ "$(peak)" -le 4 ]'
+check "faster than one at a time (8 x 1 s)" '[ $(( $(date +%s) - start )) -lt 7 ]'
+check "one drop folder, numbered drop-001" '[ "$(ls "$OUT")" = drop-001 ]'
+check "temp files cleaned up" '[ -z "$(ls -A "$OUT" | grep -v "^drop-")" ]'
+check "nothing left in the current folder" '[ -z "$(ls -A . | grep -E "^0000[0-9]")" ]'
+
+echo "jobs: -j 1 is one at a time"
+OUT="$WORK/seq"
+reset_peak
+run -j 1 "https://www.youtube.com/playlist?list=PL8"
+check "8 songs" '[ "$(songs)" = 8 ]'
+check "never more than one download" '[ "$(peak)" = 1 ]'
+
+echo "jobs: drop folders stay exact with many workers"
+OUT="$WORK/parsmall"
+for i in 1 2 3 4 5 6 7; do tone "$WORK/in/Many $i - Tune $i.wav" 4 $((300 + i * 40)); done
+run -j 6 --drop-bytes 70000 --drop-files 2 "$WORK/in"/Many*.wav "$WORK/in"/Many*.wav
+rc=$?; check "exits 0" '[ $rc -eq 0 ]'
+check "7 songs, the repeats skipped" '[ "$(songs)" = 7 ]'
+ok_limits=1
+for b in "$OUT"/drop-*; do
+  t=$(cat "$b"/* | wc -c); n=$(ls "$b" | wc -l)
+  [ "$t" -lt 70000 ] && [ "$n" -le 2 ] || ok_limits=0
+done
+check "every drop below --drop-bytes and --drop-files" '[ $ok_limits = 1 ]'
+check "drop folders numbered without gaps" \
+  '[ "$(ls "$OUT" | tr "\n" " ")" = "$(for i in $(seq 1 "$(ls "$OUT" | wc -l)"); do printf "drop-%03d " "$i"; done)" ]'
+
+echo "jobs: playlists without links, and unavailable videos"
+OUT="$WORK/idx"
+run "https://www.youtube.com/playlist?list=PLX" "https://www.youtube.com/watch?v=vidGONE" 2> "$WORK/idx.log"
+rc=$?; check "exits 0 (unavailable videos are skipped, not failures)" '[ $rc -eq 0 ]'
+check "songs picked by playlist position" 'has "Idx Band__First Item.dfpwm" && has "Idx Band__Third Item.dfpwm"'
+check "unavailable video reported" 'grep -q "not downloaded:.*Video unavailable" "$WORK/idx.log"'
+
 echo "options"
 check "unknown options are refused" '! run --batch-bytes 5 "$WORK/in/tagged.mp3" 2>/dev/null'
+check "--jobs 0 is refused" '! run -j 0 "$WORK/in/tagged.mp3" 2>/dev/null'
 
 echo
 echo "$PASS passed, $FAILS failed"

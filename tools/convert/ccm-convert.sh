@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 
 # ---------------------------------------------------------------- defaults --
 OUT_DIR="${CCM_OUT:-./upload}"
@@ -28,6 +28,7 @@ ARTIST_MAX=40               # longest artist part of a file name (characters)
 NAME_MAX=120                # longest file name; CC:Tweaked rejects drops with names over 128
 SEARCH_PREFIX="ytsearch1:"  # how bare search terms are resolved
 QUIET=0
+JOBS=4                      # songs downloaded and converted at the same time
 
 SAMPLE_RATE=48000
 BYTES_PER_SEC=6000          # DFPWM is 1 bit per sample: 48000 / 8
@@ -72,8 +73,8 @@ make_tmp_root() {
   TMP_ROOT=$(mktemp -d "$OUT_DIR/.tmp.XXXXXX") || die "cannot create a temp dir in $OUT_DIR"
   : > "$TMP_ROOT/yt-archive.txt"
   : > "$TMP_ROOT/spotify-archive.txt"
-  trap 'rm -rf "$TMP_ROOT"' EXIT
-  trap 'rm -rf "$TMP_ROOT"; exit 130' INT TERM
+  trap 'stop_workers; rm -rf "$TMP_ROOT"' EXIT
+  trap 'trap - INT TERM; stop_workers; rm -rf "$TMP_ROOT"; exit 130' INT TERM
 }
 
 # ------------------------------------------------------------- file names --
@@ -188,43 +189,141 @@ max_song_bytes() {
 }
 
 ADDED=0; SKIPPED=0; FAILED=0
+TAB=$(printf '\t')
+US=$(printf '\037')         # field separator in results files; unlike a tab, empty fields survive read
 
-# register <media file> <metadata json: {title, artist, source_key}>
-register() {
-  local media="$1" meta="$2" key title artist label name where tmpout bytes dur max_bytes
+# ------------------------------------------------------------------ worker --
+# Songs are downloaded and converted by background workers, up to --jobs at a
+# time (see "tasks" below). A worker never touches the drop folders: it leaves
+# each finished song in its own temp folder and writes one line per song to
+# <workdir>/results. The main process then files the songs into drop folders
+# one at a time, so drop sizes, numbering and duplicate checks stay exact.
+
+# result <workdir> <status> <label> [name] [file] [bytes] [detail]
+#   ok    converted to <file>, to be filed as <name>
+#   skip  already in drop folder <detail>
+#   long  longer than --max-minutes (<detail> is the length)
+#   gone  nothing downloaded (<detail> says why)
+#   fail  conversion failed (<detail> says why)
+result() {
+  local w="$1" st="$2" label
+  label=$(printf '%s' "$3" | tr '\037\n\r' '   ')
+  printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$st" "$label" "${4:-}" "${5:-}" "${6:-0}" \
+    "$(printf '%s' "${7:-}" | tr '\037\n\r' '   ')" >> "$w/results"
+}
+
+# convert_one <workdir> <media file> <metadata json: {title, artist, source_key}>
+convert_one() {
+  local w="$1" media="$2" meta="$3" key title artist label name where out bytes dur max_bytes
   key=$(printf '%s' "$meta" | jq -r '.source_key')
   title=$(printf '%s' "$meta" | jq -r '.title // ""')
   artist=$(printf '%s' "$meta" | jq -r '.artist // ""')
   if [ -n "$artist" ]; then label="$artist - $title"; else label="$title"; fi
 
   name=$(song_filename "$artist" "$title" "Untitled ${key#* }")
+  # Saves converting a song an earlier run already made. The main process
+  # checks again before filing, which also catches duplicates within this run.
   if where=$(existing_drop "$name"); then
-    log "  ${c_dim}skip (already in $where):${c_off} $label"
-    SKIPPED=$((SKIPPED + 1)); return 0
+    result "$w" skip "$label" "$name" "" 0 "$where"; return 0
   fi
 
-  tmpout="$TMP_ROOT/convert.dfpwm"
-  if ! to_dfpwm "$media" "$tmpout"; then
-    err "ffmpeg failed on: $label"
-    FAILED=$((FAILED + 1)); return 1
+  out=$(mktemp "$w/song.XXXXXX") || { result "$w" fail "$label" "" "" 0 "cannot create a temp file"; return 1; }
+  if ! to_dfpwm "$media" "$out" 2> "$w/ffmpeg.err"; then
+    result "$w" fail "$label" "" "" 0 "ffmpeg failed: $(tail -n 1 "$w/ffmpeg.err")"
+    rm -f "$out"; return 1
   fi
-  bytes=$(file_size "$tmpout")
+  bytes=$(file_size "$out")
   max_bytes=$(max_song_bytes)
   if [ "$bytes" -le 0 ]; then
-    err "conversion produced no audio: $label"
-    FAILED=$((FAILED + 1)); return 1
+    result "$w" fail "$label" "" "" 0 "conversion produced no audio"
+    rm -f "$out"; return 1
   fi
   if [ "$bytes" -gt "$max_bytes" ]; then
     dur=$((bytes / BYTES_PER_SEC))
-    warn "skipping '$label': $((dur / 60)):$(printf '%02d' $((dur % 60))) is longer than the ${MAX_MINUTES} min limit (one song must fit one drop)"
-    rm -f "$tmpout"
-    SKIPPED=$((SKIPPED + 1)); return 0
+    result "$w" long "$label" "" "" 0 "$((dur / 60)):$(printf '%02d' $((dur % 60)))"
+    rm -f "$out"; return 0
   fi
-  dur=$(( (bytes + BYTES_PER_SEC - 1) / BYTES_PER_SEC ))
+  result "$w" ok "$label" "$name" "$out" "$bytes"
+}
 
-  place "$tmpout" "$bytes" "$name" || { FAILED=$((FAILED + 1)); return 1; }
-  log "  ${c_grn}+${c_off} $label  ${c_dim}(${DROP_DIR##*/}/$name, $((dur / 60)):$(printf '%02d' $((dur % 60))))${c_off}"
-  ADDED=$((ADDED + 1))
+# fetch_ytdlp <workdir> <url> [extra yt-dlp args]: download and convert every
+# song yt-dlp finds there (one, or a whole playlist that wasn't split up).
+fetch_ytdlp() {
+  local w="$1" target="$2" info id media meta got=0 rc reason f
+  shift 2
+  mkdir -p "$w/dl"
+  # shellcheck disable=SC2086
+  yt-dlp --ignore-errors --no-overwrites --no-progress --yes-playlist \
+    -f "bestaudio/best" \
+    --download-archive "$TMP_ROOT/yt-archive.txt" \
+    --match-filter "!is_live & duration <=? $((MAX_MINUTES * 60))" \
+    --write-info-json --no-write-playlist-metafiles \
+    -o "$w/dl/%(autonumber)s.%(ext)s" \
+    "$@" ${YTDLP_ARGS:-} \
+    "$target" > "$w/yt-dlp.log" 2>&1
+  rc=$?
+
+  for info in "$w/dl"/*.info.json; do
+    [ -e "$info" ] || continue
+    got=1
+    id="${info%.info.json}"
+    media=""
+    for f in "$id".*; do
+      case "$f" in *.info.json|*.part|*.ytdl|*.temp.*) continue ;; esac
+      [ -f "$f" ] && media="$f" && break
+    done
+    if [ -z "$media" ]; then
+      result "$w" gone "$(jq -r '.title' "$info")" "" "" 0 "no audio downloaded"; continue
+    fi
+    if meta=$(jq -c "$JQ_YTDLP" "$info"); then
+      convert_one "$w" "$media" "$meta"
+    else
+      result "$w" fail "$(jq -r '.title // "?"' "$info")" "" "" 0 "unreadable metadata"
+    fi
+    rm -f "$media"
+  done
+
+  if [ "$got" = 0 ] || [ "$rc" -ne 0 ]; then
+    reason=$(grep '^ERROR:' "$w/yt-dlp.log" | tail -n 1 | sed 's/^ERROR: *//')
+    if [ -z "$reason" ] && [ "$got" = 0 ]; then
+      if grep -q 'has already been recorded in the archive\|already in archive' "$w/yt-dlp.log"; then
+        result "$w" dup "$target"; return 0
+      fi
+      reason=$(grep -o 'does not pass filter.*' "$w/yt-dlp.log" | tail -n 1)
+    fi
+    if [ "$got" = 0 ]; then
+      result "$w" gone "$target" "" "" 0 "${reason:-yt-dlp found nothing to download}"
+    elif [ -n "$reason" ]; then
+      result "$w" gone "some of $target" "" "" 0 "$reason"
+    fi
+  fi
+}
+
+# local_meta <file> <known metadata json or empty> -> {title, artist, source_key}
+local_meta() {
+  local file="$1" base meta key sum
+  if [ -n "$2" ]; then printf '%s' "$2"; return 0; fi
+  base=$(basename "$file"); base="${base%.*}"
+  sum=$(cksum < "$file" | awk '{print $1 "-" $2}')
+  key="local $sum"
+  meta=$(ffprobe -v quiet -print_format json -show_format "$file" | jq -c "$JQ_PROBE") || meta='{}'
+  printf '%s' "$meta" | jq -c --arg base "$base" --arg key "$key" '
+    (if .title == null or .title == "" then
+       (if ($base | test(" - ")) then ($base | capture("^(?<a>.+?) - (?<t>.+)$") | {title: .t, artist: .a})
+        else {title: $base, artist: ""} end)
+     else {title: .title, artist: (.artist // "")} end) as $tt
+    | {title: $tt.title, artist: $tt.artist, source_key: $key}'
+}
+
+# work <n> <kind> <a> <b>: run task n (see add_task) in $TMP_ROOT/w<n>.
+work() {
+  local w="$TMP_ROOT/w$1" kind="$2" a="$3" b="$4"
+  case "$kind" in
+    yt)      fetch_ytdlp "$w" "$a" ;;
+    ytitem)  fetch_ytdlp "$w" "$b" --playlist-items "$a" ;;
+    file)    convert_one "$w" "$a" "$(local_meta "$a" "$b")" ;;
+    tmpfile) convert_one "$w" "$a" "$(local_meta "$a" "$b")"; rm -f "$a" ;;
+  esac
 }
 
 # -------------------------------------------------------- metadata (jq) --
@@ -257,43 +356,63 @@ JQ_PROBE='
 (.format.tags // {} | with_entries(.key |= ascii_downcase)) as $t
 | {title: ($t.title // ""), artist: ($t.artist // $t.album_artist // "")}'
 
-# --------------------------------------------------------------- sources --
-add_ytdlp() { # target (url or ytsearch query)
-  need yt-dlp "Install it: https://github.com/yt-dlp/yt-dlp#installation"
-  local target="$1" dir n info media meta id
-  n=$(ls -1 "$TMP_ROOT" | wc -l | tr -d ' ')
-  dir="$TMP_ROOT/yt$n"; mkdir -p "$dir"
-
-  info "yt-dlp: $target"
-  # shellcheck disable=SC2086
-  yt-dlp --ignore-errors --no-overwrites --no-progress --yes-playlist \
-    -f "bestaudio/best" \
-    --download-archive "$TMP_ROOT/yt-archive.txt" \
-    --match-filter "!is_live & duration <=? $((MAX_MINUTES * 60))" \
-    --write-info-json --no-write-playlist-metafiles \
-    -o "$dir/%(autonumber)s.%(ext)s" \
-    ${YTDLP_ARGS:-} \
-    "$target" >&2
-  [ $? -eq 0 ] || warn "yt-dlp reported errors for '$target' (unavailable items are skipped)"
-
-  for info in "$dir"/*.info.json; do
-    [ -e "$info" ] || continue
-    id="${info%.info.json}"
-    media=""
-    for f in "$id".*; do
-      case "$f" in *.info.json|*.part|*.ytdl|*.temp.*) continue ;; esac
-      [ -f "$f" ] && media="$f" && break
-    done
-    if [ -z "$media" ]; then
-      FAILED=$((FAILED + 1)); warn "no audio downloaded for $(jq -r '.title' "$info")"; continue
-    fi
-    meta=$(jq -c "$JQ_YTDLP" "$info") || { FAILED=$((FAILED + 1)); continue; }
-    register "$media" "$meta"
-    rm -f "$media"
-  done
+# ------------------------------------------------------------------- tasks --
+# Every input is first turned into tasks, one line each in $TMP_ROOT/tasks:
+#   yt      <url>              yt-dlp download: one song, or a whole playlist
+#   ytitem  <index> <url>      song number <index> of the playlist at <url>
+#   file    <path> [meta]      a local audio file
+#   tmpfile <path> [meta]      a file spotdl downloaded, deleted once converted
+# Playlists are split into one task per song so that --jobs of them can be
+# downloaded and converted at the same time.
+TASKS=0
+add_task() { # kind a [b]
+  TASKS=$((TASKS + 1))
+  printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$TMP_ROOT/tasks"
 }
 
-add_spotify() { # url
+# URLs that are one video for sure, so there is no playlist to list first.
+single_video() {
+  case "$1" in *list=*) return 1 ;; esac
+  case "$1" in
+    *youtube.com/watch\?*|*youtu.be/*|*youtube.com/shorts/*) return 0 ;;
+    ytsearch1:*|ytmsearch1:*|scsearch1:*) return 0 ;;
+  esac
+  return 1
+}
+
+expand_ytdlp() { # target
+  need yt-dlp "Install it: https://github.com/yt-dlp/yt-dlp#installation"
+  local target="$1" list kind arg n=0
+  if [ "$JOBS" -le 1 ] || single_video "$target"; then add_task yt "$target"; return 0; fi
+
+  info "yt-dlp: listing $target"
+  # One line per song: "url <url>" when the playlist gives a link to it,
+  # otherwise "idx <n>" to have yt-dlp pick song n from the playlist itself.
+  # shellcheck disable=SC2086
+  list=$(yt-dlp --flat-playlist --yes-playlist -J ${YTDLP_ARGS:-} "$target" 2> "$TMP_ROOT/list.err" | jq -r '
+    if ._type == "playlist" then
+      (.entries // []) | to_entries[] | select(.value != null)
+      | if ((.value.url // "") | test("^https?://")) then "url\t" + .value.url
+        else "idx\t" + ((.key + 1) | tostring) end
+    else "single" end' 2>/dev/null)
+  if [ -z "$list" ] || [ "$list" = single ]; then
+    [ -n "$list" ] || grep '^ERROR:' "$TMP_ROOT/list.err" | tail -n 1 >&2
+    add_task yt "$target"; return 0
+  fi
+  while IFS="$TAB" read -r kind arg; do
+    case "$kind" in
+      url) add_task yt "$arg"; n=$((n + 1)) ;;
+      idx) add_task ytitem "$arg" "$target"; n=$((n + 1)) ;;
+    esac
+  done <<LIST
+$list
+LIST
+  log "  $n songs"
+}
+
+# spotdl downloads the songs itself (--jobs at a time); converting them is
+# left to the workers.
+expand_spotify() { # url
   need spotdl "Install it: pipx install spotdl (or pip install spotdl)."
   local target="$1" dir n rec sid media meta
   n=$(ls -1 "$TMP_ROOT" | wc -l | tr -d ' ')
@@ -304,6 +423,7 @@ add_spotify() { # url
   spotdl download "$target" \
     --output "$dir/{track-id}.{output-ext}" \
     --format opus --bitrate disable --skip-album-art \
+    --threads "$JOBS" \
     --archive "$TMP_ROOT/spotify-archive.txt" \
     --save-file "$dir/songs.spotdl" \
     --print-errors \
@@ -323,24 +443,8 @@ add_spotify() { # url
       artist: ((.artists // [.artist]) | join(", ")),
       source_key: ("spotify " + .song_id)
     }')
-    register "$media" "$meta"
-    rm -f "$media"
+    add_task tmpfile "$media" "$meta"
   done < <(jq -c '.[]' "$dir/songs.spotdl")
-}
-
-add_local() { # audio file
-  local file="$1" base meta key sum
-  base=$(basename "$file"); base="${base%.*}"
-  sum=$(cksum < "$file" | awk '{print $1 "-" $2}')
-  key="local $sum"
-  meta=$(ffprobe -v quiet -print_format json -show_format "$file" | jq -c "$JQ_PROBE") || meta='{}'
-  meta=$(printf '%s' "$meta" | jq -c --arg base "$base" --arg key "$key" '
-    (if .title == null or .title == "" then
-       (if ($base | test(" - ")) then ($base | capture("^(?<a>.+?) - (?<t>.+)$") | {title: .t, artist: .a})
-        else {title: $base, artist: ""} end)
-     else {title: .title, artist: (.artist // "")} end) as $tt
-    | {title: $tt.title, artist: $tt.artist, source_key: $key}')
-  register "$file" "$meta"
 }
 
 is_audio_file() {
@@ -350,32 +454,119 @@ is_audio_file() {
   return 1
 }
 
-add_one() { # input
+expand_one() { # input
   local in="$1" line
   case "$in" in
     ""|\#*) return 0 ;;
     *open.spotify.com/*|spotify:*)
-      add_spotify "$in" ;;
+      expand_spotify "$in" ;;
     http://*|https://*|ytsearch*:*|ytmsearch*:*|scsearch*:*)
-      add_ytdlp "$in" ;;
+      expand_ytdlp "$in" ;;
     *)
       if [ -d "$in" ]; then
         info "folder: $in"
         while IFS= read -r line; do
-          is_audio_file "$line" && add_local "$line"
+          is_audio_file "$line" && add_task file "$line"
         done < <(find "$in" -type f | LC_ALL=C sort)
       elif [ -f "$in" ] && is_audio_file "$in"; then
-        add_local "$in"
+        add_task file "$in"
       elif [ -f "$in" ]; then
         info "list: $in"
         while IFS= read -r line || [ -n "$line" ]; do
           line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr -d '\r')
-          add_one "$line"
+          expand_one "$line"
         done < "$in"
       else
-        add_ytdlp "${SEARCH_PREFIX}${in}"
+        expand_ytdlp "${SEARCH_PREFIX}${in}"
       fi ;;
   esac
+}
+
+# -------------------------------------------------------------------- pool --
+RUNNING=""     # "task:pid" for each worker still running
+DONE=0
+
+# File the songs task <n> made into drop folders and report them.
+collect() { # n
+  local w="$TMP_ROOT/w$1" st label name file bytes detail where dur pre=""
+  DONE=$((DONE + 1))
+  [ "$TASKS" -gt 1 ] && pre="[$(printf "%${#TASKS}d" "$DONE")/$TASKS] "
+  if [ ! -f "$w/results" ]; then
+    err "${pre}a worker stopped without a result"; FAILED=$((FAILED + 1))
+  else
+    while IFS="$US" read -r st label name file bytes detail; do
+      case "$st" in
+        ok)
+          if where=$(existing_drop "$name"); then
+            log "  ${pre}${c_dim}skip (already in $where):${c_off} $label"
+            SKIPPED=$((SKIPPED + 1))
+          elif place "$file" "$bytes" "$name"; then
+            dur=$(( (bytes + BYTES_PER_SEC - 1) / BYTES_PER_SEC ))
+            log "  ${pre}${c_grn}+${c_off} $label  ${c_dim}(${DROP_DIR##*/}/$name, $((dur / 60)):$(printf '%02d' $((dur % 60))))${c_off}"
+            ADDED=$((ADDED + 1))
+          else
+            err "${pre}could not move '$label' into a drop folder"; FAILED=$((FAILED + 1))
+          fi ;;
+        skip) log "  ${pre}${c_dim}skip (already in $detail):${c_off} $label"; SKIPPED=$((SKIPPED + 1)) ;;
+        dup)  log "  ${pre}${c_dim}skip (already downloaded in this run):${c_off} $label"; SKIPPED=$((SKIPPED + 1)) ;;
+        long) warn "${pre}skipping '$label': $detail is longer than the ${MAX_MINUTES} min limit (one song must fit one drop)"
+              SKIPPED=$((SKIPPED + 1)) ;;
+        gone) warn "${pre}not downloaded: $label ($detail)"; SKIPPED=$((SKIPPED + 1)) ;;
+        *)    err "${pre}$detail: $label"; FAILED=$((FAILED + 1)) ;;
+      esac
+    done < "$w/results"
+  fi
+  rm -rf "$w"
+}
+
+# Wait until at least one worker has finished, and collect it.
+reap() {
+  local t still found=0
+  while [ -n "$RUNNING" ]; do
+    still=""
+    for t in $RUNNING; do
+      if [ -f "$TMP_ROOT/w${t%%:*}.done" ]; then
+        wait "${t#*:}" 2>/dev/null
+        rm -f "$TMP_ROOT/w${t%%:*}.done"
+        collect "${t%%:*}"; found=1
+      else
+        still="$still $t"
+      fi
+    done
+    RUNNING="${still# }"
+    [ "$found" = 1 ] && return 0
+    sleep 0.2
+  done
+}
+
+running_count() {
+  # shellcheck disable=SC2086
+  set -- $RUNNING; echo $#
+}
+
+# Stop every worker, including the yt-dlp or ffmpeg it is running. Each worker
+# is in its own process group (set -m below), so killing the group gets them all.
+stop_workers() {
+  local t
+  for t in $RUNNING; do kill -TERM -- "-${t#*:}" 2>/dev/null; done
+  for t in $RUNNING; do wait "${t#*:}" 2>/dev/null; done
+  RUNNING=""
+}
+
+run_tasks() {
+  local n=0 kind a b
+  [ -s "$TMP_ROOT/tasks" ] || return 0
+  set -m    # workers get their own process groups (for stop_workers)
+  while IFS="$TAB" read -r kind a b <&3; do
+    n=$((n + 1))
+    while [ "$(running_count)" -ge "$JOBS" ]; do reap; done
+    mkdir -p "$TMP_ROOT/w$n"
+    # set +m: inside the worker, yt-dlp and ffmpeg stay in the worker's group.
+    ( set +m; (work "$n" "$kind" "$a" "$b"); : > "$TMP_ROOT/w$n.done" ) < /dev/null &
+    RUNNING="${RUNNING:+$RUNNING }$n:$!"
+  done 3< "$TMP_ROOT/tasks"
+  while [ -n "$RUNNING" ]; do reap; done
+  set +m
 }
 
 convert_all() {
@@ -386,7 +577,11 @@ convert_all() {
   done
   check_jq; check_ffmpeg
   make_tmp_root
-  for in in "$@"; do add_one "$in"; done
+  for in in "$@"; do expand_one "$in"; done
+  if [ "$TASKS" -gt 1 ] && [ "$JOBS" -gt 1 ]; then
+    info "converting $TASKS songs, $JOBS at a time"
+  fi
+  run_tasks
   info "converted $ADDED, skipped $SKIPPED, failed $FAILED"
   if [ -n "$NEW_DROPS" ]; then
     log "New drop folders:"
@@ -431,6 +626,8 @@ Options:
       --search-prefix P  yt-dlp search used for plain-text inputs (default: ${SEARCH_PREFIX})
       --drop-bytes N     max bytes per drop folder, exclusive (default: ${DROP_BYTES})
       --drop-files N     max files per drop folder (default: ${DROP_FILES})
+  -j, --jobs N           songs to download and convert at the same time
+                         (default: ${JOBS}; 1 does one song at a time)
   -q, --quiet            less output
   -h, --help             this help
 
@@ -457,6 +654,9 @@ while [ $# -gt 0 ]; do
     --search-prefix)   SEARCH_PREFIX="${2:?}"; shift 2 ;;
     --drop-bytes)      DROP_BYTES="${2:?}"; shift 2 ;;
     --drop-files)      DROP_FILES="${2:?}"; shift 2 ;;
+    -j|--jobs)         JOBS="${2:?}"; shift 2 ;;
+    --jobs=*)          JOBS="${1#*=}"; shift ;;
+    -j[0-9]*)          JOBS="${1#-j}"; shift ;;
     -q|--quiet)        QUIET=1; shift ;;
     -h|--help)         usage; exit 0 ;;
     --version)         echo "$VERSION"; exit 0 ;;
@@ -466,9 +666,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for n in "$MAX_MINUTES" "$DROP_BYTES" "$DROP_FILES"; do
+for n in "$MAX_MINUTES" "$DROP_BYTES" "$DROP_FILES" "$JOBS"; do
   case "$n" in ''|*[!0-9]*) die "expected a whole number, got '$n'" ;; esac
 done
+[ "$JOBS" -ge 1 ] || die "--jobs must be at least 1"
 
 if [ $# -eq 0 ]; then usage; exit 1; fi
 convert_all "$@"
