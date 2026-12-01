@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-VERSION="2.1.0"
+VERSION="2.1.1"
 
 # ---------------------------------------------------------------- defaults --
 OUT_DIR="${CCM_OUT:-./upload}"
@@ -306,7 +306,8 @@ local_meta() {
   base=$(basename "$file"); base="${base%.*}"
   sum=$(cksum < "$file" | awk '{print $1 "-" $2}')
   key="local $sum"
-  meta=$(ffprobe -v quiet -print_format json -show_format "$file" | jq -c "$JQ_PROBE") || meta='{}'
+  meta=$(ffprobe -v quiet -print_format json -show_format -show_streams -select_streams a:0 "$file" \
+    | jq -c "$JQ_PROBE") || meta='{}'
   printf '%s' "$meta" | jq -c --arg base "$base" --arg key "$key" '
     (if .title == null or .title == "" then
        (if ($base | test(" - ")) then ($base | capture("^(?<a>.+?) - (?<t>.+)$") | {title: .t, artist: .a})
@@ -352,9 +353,13 @@ def nonempty: select(. != null and . != "");
   }'
 
 # ffprobe -show_format json -> {title, artist}
+# Ogg and Opus files (what spotdl writes) keep their tags on the audio stream,
+# other formats on the container, so both are read. Several artists come as
+# "A;B".
 JQ_PROBE='
-(.format.tags // {} | with_entries(.key |= ascii_downcase)) as $t
-| {title: ($t.title // ""), artist: ($t.artist // $t.album_artist // "")}'
+((.streams[0].tags // {}) + (.format.tags // {}) | with_entries(.key |= ascii_downcase)) as $t
+| {title: ($t.title // ""),
+   artist: (($t.artist // $t.artists // $t.album_artist // "") | gsub("\\s*;\\s*"; ", "))}'
 
 # ------------------------------------------------------------------- tasks --
 # Every input is first turned into tasks, one line each in $TMP_ROOT/tasks:
@@ -417,18 +422,21 @@ expand_spotify() { # url
   local target="$1" dir n rec sid media meta
   n=$(ls -1 "$TMP_ROOT" | wc -l | tr -d ' ')
   dir="$TMP_ROOT/sp$n"; mkdir -p "$dir"
+  dir=$(cd "$dir" && pwd) || die "cannot use $dir"
 
   info "spotdl: $target"
+  # spotdl "cleans" every folder name in --output by stripping leading dots,
+  # so "upload/.tmp.X/sp1/..." would land in "upload/tmp.X/sp1/". Run it from
+  # inside the folder and give it a bare file name instead.
   # shellcheck disable=SC2086
-  spotdl download "$target" \
-    --output "$dir/{track-id}.{output-ext}" \
+  (cd "$dir" && spotdl download "$target" \
+    --output "{track-id}.{output-ext}" \
     --format opus --bitrate disable --skip-album-art \
     --threads "$JOBS" \
-    --archive "$TMP_ROOT/spotify-archive.txt" \
+    --archive "$dir/../spotify-archive.txt" \
     --save-file "$dir/songs.spotdl" \
     --print-errors \
-    ${SPOTDL_ARGS:-} >&2
-  [ $? -eq 0 ] || warn "spotdl reported errors for '$target'"
+    ${SPOTDL_ARGS:-} >&2)
   [ -f "$dir/songs.spotdl" ] || { warn "spotdl returned no songs for '$target'"; return 0; }
 
   while IFS= read -r rec; do
@@ -436,7 +444,10 @@ expand_spotify() { # url
     media=""
     for f in "$dir/$sid".*; do [ -f "$f" ] && media="$f" && break; done
     if [ -z "$media" ]; then
-      FAILED=$((FAILED + 1)); warn "spotdl could not find audio for $(printf '%s' "$rec" | jq -r '.artist + " - " + .name')"; continue
+      # spotdl already printed why (no match on YouTube Music, download error).
+      SKIPPED=$((SKIPPED + 1))
+      warn "not downloaded: $(printf '%s' "$rec" | jq -r '.artist + " - " + .name') (spotdl found no audio)"
+      continue
     fi
     meta=$(printf '%s' "$rec" | jq -c '{
       title: .name,
