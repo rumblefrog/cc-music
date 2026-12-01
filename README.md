@@ -9,12 +9,15 @@ disabled).
   shuffle/repeat, per-speaker volume.
 - Any number of speaker computers anywhere, linked by ender modems, all playing in sync. Late
   joiners sync in.
+- Now-playing displays: a computer with a strip of advanced monitors (say 4 wide, 1 tall) and no
+  speaker shows the song title and a progress bar, for signs over doorways, shops and spawn. Same
+  `speaker.lua`, same installer floppy.
 - Signed broadcasts: only your master can make your speakers play.
 - Thousands of songs: floppies are swapped automatically between chests and disk drives.
 - Adding songs is drag and drop: convert with `tools/convert/ccm-convert.sh`, drop the files on the
   master, and it puts them on floppies (labelling empty ones from the chest) and skips duplicates.
-- Two files to upload: `jukebox.lua` (master) and `speaker.lua` (speakers, updated over the air
-  after that).
+- Two files to upload: `jukebox.lua` (master) and `speaker.lua` (speakers and displays, updated
+  over the air after that).
 
 Docs:
 
@@ -68,6 +71,19 @@ Bigger monitors get roomier three-line rows, a wider sidebar and a full A-Z inde
 | **Search**<br>![Search, 8x6](docs/screenshots/8x6/search.png) | **Speakers**<br>![Speakers, 8x6](docs/screenshots/8x6/speakers.png) |
 | **Speaker detail**<br>![Speaker detail, 8x6](docs/screenshots/8x6/speaker-detail.png) | **Rename a speaker**<br>![Rename a speaker, 8x6](docs/screenshots/8x6/rename.png) |
 
-These are rendered from the real master program running in the test simulator, with CC:Tweaked's
-own font. To regenerate them, or to see the UI at another size, see
+### Now-playing displays
+
+A display computer shows what's playing on a strip of advanced monitors, one block tall, with no
+controls. Long titles scroll, every display on the server in step. Drawn to scale below: 8, 6, 4, 3
+and 2 blocks wide.
+
+![Now-playing displays, 8x1 down to 2x1](docs/screenshots/display/playing.png)
+
+| | |
+| --- | --- |
+| **A long title scrolls**<br>![A long title scrolling](docs/screenshots/display/scrolling.png) | **Paused**<br>![Paused](docs/screenshots/display/paused.png) |
+| **Nothing playing**<br>![Idle](docs/screenshots/display/idle.png) | **Master not heard yet**<br>![Waiting for the jukebox](docs/screenshots/display/waiting.png) |
+
+These are rendered from the real master and speaker programs running in the test simulator, with
+CC:Tweaked's own font. To regenerate them, or to see the UI at another size, see
 [tools/preview/README.md](tools/preview/README.md).

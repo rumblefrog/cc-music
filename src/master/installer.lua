@@ -1,5 +1,6 @@
 -- Speaker installer floppy. Put the floppy in a disk drive next to a new speaker computer and turn it
--- on: the computer installs the speaker program (with the key baked in) and starts playing.
+-- on: the computer installs the speaker program (with the key baked in) and starts playing. The same
+-- floppy sets up now-playing displays (a computer with a monitor and no speaker).
 local U = require("master.util")
 local L = require("master.library")
 local Ch = require("master.changer")
@@ -25,7 +26,11 @@ if cur ~= code then
     local o = fs.open("/startup.lua", "wb"); o.write(code); o.close()
     print("Jukebox speaker installed.")
 end
-if not os.getComputerLabel() then os.setComputerLabel("speaker-" .. os.getComputerID()) end
+if not os.getComputerLabel() then
+    -- A monitor and no speaker: this computer is a now-playing display.
+    local display = peripheral.find("monitor") and not peripheral.find("speaker")
+    os.setComputerLabel((display and "display-" or "speaker-") .. os.getComputerID())
+end
 print("You can take the floppy out now.")
 sleep(1)
 shell.run("/startup.lua")

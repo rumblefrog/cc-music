@@ -362,13 +362,40 @@ function Sim:make_modem(name)
     return m
 end
 
-function Sim:make_monitor(name, w, h)
-    local mon = { name = name, types = { "monitor" }, w = w or 82, h = h or 40, rows = {}, x = 1, y = 1 }
-    local function clear() for y = 1, mon.h do mon.rows[y] = (" "):rep(mon.w) end end
+--- A monitor of w x h characters. Or, with blocks = { bx, by }, a monitor bx x by blocks big whose
+-- size in characters follows its text scale like CC:Tweaked's (w and h are then ignored).
+function Sim:make_monitor(name, w, h, blocks)
+    local sim = self
+    local mon = { name = name, types = { "monitor" }, w = w or 82, h = h or 40, rows = {}, x = 1, y = 1,
+        scale = 1, blocks = blocks }
+    local function clear()
+        mon.rows = {}
+        for y = 1, mon.h do mon.rows[y] = (" "):rep(mon.w) end
+    end
+    local function size_for(scale)
+        local bx, by = blocks[1], blocks[2]
+        return math.max(1, math.floor((bx * 64 - 20) / (6 * scale) + 0.5)),
+            math.max(1, math.floor((by * 64 - 20) / (9 * scale) + 0.5))
+    end
+    if blocks then mon.w, mon.h = size_for(1) end
     clear()
     mon.methods = {
         getSize = function() return mon.w, mon.h end,
-        setTextScale = function(s) mon.scale = s end,
+        setTextScale = function(s)
+            assert(s >= 0.5 and s <= 5 and s * 2 == math.floor(s * 2), "bad text scale " .. tostring(s))
+            mon.scale = s
+            if blocks then
+                local w2, h2 = size_for(s)
+                if w2 ~= mon.w or h2 ~= mon.h then
+                    mon.w, mon.h = w2, h2
+                    clear()
+                    if mon.on_resize then mon.on_resize() end
+                    -- Like CC:Tweaked, a size change (text scale included) tells the computer.
+                    if sim.started and mon.owner then sim:queue(mon.owner, "monitor_resize", name) end
+                end
+            end
+        end,
+        getTextScale = function() return mon.scale end,
         isColour = function() return true end,
         isColor = function() return true end,
         setPaletteColour = function() end,

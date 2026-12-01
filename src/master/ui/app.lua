@@ -14,7 +14,7 @@ local N = require("master.net")
 local Ch = require("master.changer")
 local I = require("master.ingest")
 local Canvas = require("master.ui.canvas")
-local BIG = require("master.ui.bigfont")
+local BIG = require("shared.bigfont")
 
 local A = {}
 A.tab = "library"
@@ -588,7 +588,7 @@ local function view_speaker_detail(lay, s)
     local rows = {
         { "Location", loc, open_page(function() A.edit = { kind = "loc", id = s.id, text = p and (("%d %d %d"):format(p[1], p[2], p[3])) or "" } end), not p },
         { "Distance", dist },
-        { "Speakers", ("%d attached"):format(s.nspk or 0) },
+        { "Attached", N.kind(s) },
         { "Last seen", on and "just now" or ago(s.seen) },
         { "Software", build },
         { "Volume", nil },
@@ -690,8 +690,7 @@ local function view_speakers(lay)
         local on = N.online(s)
         local gain = N.gains[s.id] or 1
         local muted = gain <= 0
-        local detail = ("%s  \183  %d speaker%s"):format(on and (s.state or "?") or "offline",
-            s.nspk or 0, (s.nspk or 0) == 1 and "" or "s")
+        local detail = ("%s  \183  %s"):format(on and (s.state or "?") or "offline", N.kind(s))
         local p = N.position(s)
         if p then detail = detail .. "  \183  " .. fmt_pos(p) end
         if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
@@ -700,6 +699,7 @@ local function view_speakers(lay)
         if lay.tight then
             -- Two lines: name, volume and a Mute chip; then state and position. +/- live on its screen.
             detail = on and (s.state or "?") or "offline"
+            if (s.nmon or 0) > 0 then detail = detail .. "  \183  " .. (N.is_display(s) and "display" or "+ display") end
             if p then detail = detail .. "  \183  " .. fmt_pos(p) end
             if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
             local gain_txt = muted and "Muted" or ("%d%%"):format(math.floor(gain * 100 + 0.5))

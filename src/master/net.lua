@@ -3,7 +3,9 @@ local U = require("master.util")
 local proto = require("shared.proto")
 
 local N = {}
-N.speakers = {}   -- computer id -> { id, label, build, state, nspk, seen, pos, manual_pos, dist }
+N.speakers = {}   -- computer id -> { id, label, build, state, nspk, nmon, seen, pos, manual_pos, dist }
+-- nmon = monitors the computer shows the now-playing display on; a computer with nmon > 0 and no
+-- speakers (nspk == 0) is a display.
 -- pos / manual_pos = { x, y, z }: pos comes from the speaker's GPS fix, manual_pos is typed in on the monitor.
 N.gains = {}      -- computer id -> gain multiplier (persisted)
 N.modem_name = nil
@@ -46,7 +48,7 @@ end
 local function save()
     local sp = {}
     for id, s in pairs(N.speakers) do
-        sp[id] = { id = s.id, label = s.label, build = s.build, pos = s.pos, manual_pos = s.manual_pos }
+        sp[id] = { id = s.id, label = s.label, build = s.build, pos = s.pos, manual_pos = s.manual_pos, nmon = s.nmon }
     end
     U.save_table(DB, { gains = N.gains, speakers = sp })
 end
@@ -74,6 +76,7 @@ end
 function N.info()
     local info = N.get_info()
     info.gains = N.gains
+    info.name = cfg.title or "Jukebox"   -- shown on displays when nothing plays
     send({ proto.INFO, speaker_build }, textutils.serialize(info, { compact = true }))
 end
 
@@ -145,7 +148,7 @@ local function on_hello(msg, f, distance)
     if not s then s = { id = id }; N.speakers[id] = s end
     local was_online = N.online(s)
     s.label = msg[3]:sub(1, 32)
-    s.build, s.state, s.nspk = f[6], f[7], tonumber(f[8]) or 0
+    s.build, s.state, s.nspk, s.nmon = f[6], f[7], tonumber(f[8]) or 0, tonumber(f[10]) or 0
     s.seen = U.epoch()
     s.dist = tonumber(distance)
     local x, y, z = (f[9] or ""):match("^(%-?%d+),(%-?%d+),(%-?%d+)$")
@@ -168,13 +171,35 @@ local function on_hello(msg, f, distance)
     U.changed("speakers")
 end
 
+--- Is this computer a display only (a monitor, no speakers)?
+function N.is_display(s)
+    return (s.nmon or 0) > 0 and (s.nspk or 0) == 0
+end
+
+--- "2 speakers", "display", "1 speaker + display".
+function N.kind(s)
+    local n = s.nspk or 0
+    local spk = ("%d speaker%s"):format(n, n == 1 and "" or "s")
+    if (s.nmon or 0) == 0 then return spk end
+    if n == 0 then return "display" end
+    return spk .. " + display"
+end
+
 function N.task()
     local beacon = os.startTimer(1)
+    local soon = nil
     while true do
         local ev, a, b, c, d, e = os.pullEvent()
         if ev == "modem_message" and b == ctx.channel then
             local f = proto.parse(d)
             if f and f[1] == proto.HELLO then on_hello(d, f, e) end
+        elseif ev == "jb_changed" and a == "player" and not soon then
+            -- The song, pause state or position changed: tell displays now rather than at the next
+            -- beacon (coalescing a burst of changes into one message).
+            soon = os.startTimer(0.2)
+        elseif ev == "timer" and a == soon then
+            soon = nil
+            N.info()
         elseif ev == "timer" and a == beacon then
             N.info()
             beacon = os.startTimer(5)
