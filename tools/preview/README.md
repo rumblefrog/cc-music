@@ -17,3 +17,18 @@ and a caption under the monitor says what is being shown. Still frames go to
 `build/preview/monitor-ui-stills/`.
 
 To change what is shown, edit the scripted session at the bottom of `record.lua`.
+
+## Screenshots for the README
+
+`shots.py` exports clean screenshots (no captions or tap rings) of the main screens from a frame log:
+
+```sh
+lua5.2 tools/preview/record.lua build/preview/frames-6x4.txt 61 26
+python3 tools/preview/shots.py build/preview/frames-6x4.txt docs/screenshots/6x4
+lua5.2 tools/preview/record.lua build/preview/frames-7x5.txt 71 33
+python3 tools/preview/shots.py build/preview/frames-7x5.txt docs/screenshots/7x5
+lua5.2 tools/preview/record.lua build/preview/frames-8x6.txt 82 40
+python3 tools/preview/shots.py build/preview/frames-8x6.txt docs/screenshots/8x6
+```
+
+Monitor sizes in characters at text scale 1: 6x4 is 61 x 26, 7x5 is 71 x 33, 8x6 is 82 x 40.

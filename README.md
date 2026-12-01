@@ -3,6 +3,8 @@
 A synchronized, multi-room jukebox for CC:Tweaked (built for the ATM10 modpack on a server with HTTP
 disabled).
 
+![The jukebox on a 6x4 advanced monitor, playing a song](docs/screenshots/6x4/now-playing.png)
+
 - One master computer with an advanced monitor touch UI: library, search, queue, seek,
   shuffle/repeat, per-speaker volume.
 - Any number of speaker computers anywhere, linked by ender modems, all playing in sync. Late
@@ -30,3 +32,42 @@ lua5.2 tests/run.lua         # optional: run the test suite
 No Lua? Grab the keyless builds from the
 [latest release](https://github.com/rumblefrog/cc-music/releases/latest), rebuilt by GitHub Actions on
 every push to `main`.
+
+## Screenshots
+
+The monitor UI at text scale 1. The touch UI is designed for a **6x4** advanced monitor and scales up
+from there. Monitors smaller than about 6x4 fall back to a cramped one-line layout, so 6x4 or larger
+is recommended.
+
+### 6x4 advanced monitor (61 x 26 characters)
+
+| | |
+| --- | --- |
+| **Library**<br>![Library, 6x4](docs/screenshots/6x4/library.png) | **Now playing**<br>![Now playing, 6x4](docs/screenshots/6x4/now-playing.png) |
+| **Tap a song**<br>![Tap a song, 6x4](docs/screenshots/6x4/action-sheet.png) | **Up Next**<br>![Up Next, 6x4](docs/screenshots/6x4/up-next.png) |
+| **Search**<br>![Search, 6x4](docs/screenshots/6x4/search.png) | **Speakers**<br>![Speakers, 6x4](docs/screenshots/6x4/speakers.png) |
+| **Speaker detail**<br>![Speaker detail, 6x4](docs/screenshots/6x4/speaker-detail.png) | **Rename a speaker**<br>![Rename a speaker, 6x4](docs/screenshots/6x4/rename.png) |
+
+### 7x5 advanced monitor (71 x 33 characters)
+
+| | |
+| --- | --- |
+| **Library**<br>![Library, 7x5](docs/screenshots/7x5/library.png) | **Now playing**<br>![Now playing, 7x5](docs/screenshots/7x5/now-playing.png) |
+| **Tap a song**<br>![Tap a song, 7x5](docs/screenshots/7x5/action-sheet.png) | **Up Next**<br>![Up Next, 7x5](docs/screenshots/7x5/up-next.png) |
+| **Search**<br>![Search, 7x5](docs/screenshots/7x5/search.png) | **Speakers**<br>![Speakers, 7x5](docs/screenshots/7x5/speakers.png) |
+| **Speaker detail**<br>![Speaker detail, 7x5](docs/screenshots/7x5/speaker-detail.png) | **Rename a speaker**<br>![Rename a speaker, 7x5](docs/screenshots/7x5/rename.png) |
+
+### 8x6 advanced monitor (82 x 40 characters)
+
+Bigger monitors get roomier three-line rows, a wider sidebar and a full A-Z index.
+
+| | |
+| --- | --- |
+| **Library**<br>![Library, 8x6](docs/screenshots/8x6/library.png) | **Now playing**<br>![Now playing, 8x6](docs/screenshots/8x6/now-playing.png) |
+| **Tap a song**<br>![Tap a song, 8x6](docs/screenshots/8x6/action-sheet.png) | **Up Next**<br>![Up Next, 8x6](docs/screenshots/8x6/up-next.png) |
+| **Search**<br>![Search, 8x6](docs/screenshots/8x6/search.png) | **Speakers**<br>![Speakers, 8x6](docs/screenshots/8x6/speakers.png) |
+| **Speaker detail**<br>![Speaker detail, 8x6](docs/screenshots/8x6/speaker-detail.png) | **Rename a speaker**<br>![Rename a speaker, 8x6](docs/screenshots/8x6/rename.png) |
+
+These are rendered from the real master program running in the test simulator, with CC:Tweaked's
+own font. To regenerate them, or to see the UI at another size, see
+[tools/preview/README.md](tools/preview/README.md).
