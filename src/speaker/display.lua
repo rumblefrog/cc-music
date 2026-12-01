@@ -6,6 +6,7 @@
 --
 -- The layout is picked per monitor from its size:
 --   big      title in large blocky letters (3 rows), artist and state, then time and progress bar.
+--            On a 5-row monitor (any 1-tall strip) the artist line goes above the title instead.
 --            Used at the largest text scale that gives 5+ rows and 24+ columns (a 3x1 strip or wider).
 --   compact  title, artist and progress bar in plain text, for narrow monitors.
 -- Titles that don't fit scroll as a marquee. Every display scrolls in step with the others, because
@@ -321,11 +322,21 @@ local function draw_big(b, now)
     local pad = 2   -- cells of padding left and right
     local x, cw = 1 + pad, w - 2 * pad
     -- 5 rows: title (3), the line under it, progress. Spare rows go above, between and below.
+    -- The title never sits on the monitor's top row. CC:Tweaked paints the margin above the top row in
+    -- each cell's background colour, and a teletext cell with its bottom-right sub-pixel lit is drawn
+    -- inverted (background = the text colour), so tall letters there left lit dashes along the top
+    -- edge. With exactly 5 rows the line under the title moves above it instead.
     local extra = h - 5
-    local gap = extra >= 1 and 1 or 0
-    local top = 1 + floor((extra - gap) / 2)
+    local top, y, py
+    if extra == 0 then
+        y, top, py = 1, 2, 5
+    else
+        local gap = extra >= 2 and 1 or 0
+        top = 2 + floor((extra - 1 - gap) / 2)
+        y = top + 3 + gap
+        py = y + 1
+    end
     local moving = big_title(b, x, top, cw, title, playing and TEXT or DIM, now)
-    local y = top + 3 + gap
     local label, label_fg = state_label()
     local room = cw
     if playing and label then
@@ -338,7 +349,7 @@ local function draw_big(b, now)
     else
         b:text(x, y, cut(sub, room), sub_fg, BG)
     end
-    progress_row(b, x, y + 1, cw, now, playing)
+    progress_row(b, x, py, cw, now, playing)
     return moving
 end
 

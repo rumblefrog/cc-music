@@ -19,6 +19,7 @@ from render import CH, CW, FPS, load_font, rgb  # noqa: E402
 PX = 2              # output pixels per font pixel at text scale 1
 BLOCK = 64 * PX     # a monitor block, in output pixels
 BORDER = 10 * PX    # monitor frame around the text area (CC:Tweaked's border + margin)
+EDGE = 2 * PX       # the margin part of it: CC:Tweaked paints it in the colour of the nearest cell's background
 GAP = 26
 LABEL_W = 70
 MARGIN = 24
@@ -91,6 +92,24 @@ def draw_monitor(glyphs, bx, by, frame):
     # Cells fill the inner area exactly (CC:Tweaked stretches the text area slightly to fit).
     iw, ih = img.width - 2 * BORDER, img.height - 2 * BORDER
     d = ImageDraw.Draw(img)
+    # The margin between the frame and the cells takes the background colour of the edge cells next to
+    # it, as in CC:Tweaked: an inverted teletext cell (background = the lit colour) on the top row
+    # shows a lit strip above it.
+    f0 = BORDER - EDGE
+    for y, (_, _, bg) in enumerate(rows):
+        y0, y1 = BORDER + y * ih // h, BORDER + (y + 1) * ih // h
+        if y == 0:
+            y0 = f0
+        if y == h - 1:
+            y1 = img.height - f0
+        d.rectangle((f0, y0, BORDER - 1, y1 - 1), fill=cols[int(bg[0], 16)])
+        d.rectangle((img.width - BORDER, y0, img.width - f0 - 1, y1 - 1), fill=cols[int(bg[w - 1], 16)])
+    for y in (0, h - 1):
+        bg = rows[y][2]
+        y0, y1 = (f0, BORDER) if y == 0 else (img.height - BORDER, img.height - f0)
+        for x in range(w):
+            x0, x1 = BORDER + x * iw // w, BORDER + (x + 1) * iw // w
+            d.rectangle((x0, y0, x1 - 1, y1 - 1), fill=cols[int(bg[x], 16)])
     for y, (text, fg, bg) in enumerate(rows):
         y0, y1 = BORDER + y * ih // h, BORDER + (y + 1) * ih // h
         for x in range(w):
