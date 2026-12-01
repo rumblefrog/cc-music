@@ -96,7 +96,7 @@ local function cut(s, n)
 end
 
 local function art_colour(s)
-    local key = (s.album and s.album ~= "" and s.album) or s.artist or s.title or ""
+    local key = (s.artist ~= "" and s.artist) or s.title or ""
     local h = 0
     for i = 1, #key do h = (h * 31 + key:byte(i)) % 65536 end
     return ART[h % #ART + 1]
@@ -108,6 +108,9 @@ local function status_text(with_toast)
     if I.busy then return I.last or "Importing...", false end
     if with_toast and A.toast and U.epoch() < A.toast_until then return A.toast, false end
     if P.error then return P.error, true end
+    if I.pending > 0 and I.problem then
+        return ("%d song%s waiting: %s"):format(I.pending, I.pending == 1 and "" or "s", I.problem), true
+    end
     if Ch.status ~= "idle" then return Ch.status, false end
     return nil
 end
@@ -356,7 +359,7 @@ local function view_search(lay)
     local x0, x1 = lay.x0, lay.x1
     local fy = lay.wide and 6 or 2
     local fw = x1 - x0 + 1
-    field(x0, fy, fw, A.query, "Songs, artists, albums")
+    field(x0, fy, fw, A.query, "Songs and artists")
     if A.query ~= "" then
         cv:text(x1 - 9, fy, "\215 Clear", T.dim, T.raised)
         cv:region(x1 - 10, fy, 11, 1, function() A.query = ""; A.scroll.search = 1 end)

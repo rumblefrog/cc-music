@@ -528,10 +528,8 @@ end
 __modules["master.library"] = function(...)
 -- Song library: an index of every song on every floppy, cached on the master.
 --
--- Each floppy holds <id>.dfpwm files at its root plus JSON manifests (songs.json / manifest-NN.json),
--- each a JSON array of {id, file, title, artist, album, duration, bytes, disk}. Floppies are labelled
--- "jb-NNN" from the manifest's disk number. Files without a manifest entry are still indexed using
--- their filename as the title.
+-- Each floppy holds "Artist__Title.dfpwm" files at its root (see L.parse_filename); the file name is
+-- the only metadata. Floppies are labelled "jb-NNN".
 local U = require("master.util")
 local proto = require("shared.proto")
 
@@ -575,68 +573,60 @@ end
 function L.save()
     local songs = {}
     for i, s in ipairs(L.songs) do
-        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, album = s.album,
-            bytes = s.bytes, disk = s.disk }
+        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, bytes = s.bytes, disk = s.disk }
     end
     U.save_table(DB, { songs = songs, disks = L.disks, nbt = L.nbt })
 end
 
-local function title_from_file(name)
-    local base = name:gsub("%.dfpwm$", "")
-    local artist, title = base:match("^(.-)%s+%-%s+(.+)$")
-    if not artist then artist, title = base:match("^(.-)__(.+)$") end
-    title = (title or base):gsub("[_]", " ")
-    artist = artist and artist:gsub("[_]", " ") or ""
+--- Artist and title from a song's file name:
+--   "Artist__Title.dfpwm"   what the converter writes; hyphens anywhere stay as they are
+--   "Artist - Title.dfpwm"  for files named by hand; split on the first " - "
+--   "Title.dfpwm"           no artist
+-- Underscores become spaces.
+function L.parse_filename(name)
+    local base = name:gsub("%.[dD][fF][pP][wW][mM]$", "")
+    local artist, title = base:match("^(.-)__(.+)$")
+    if not artist then artist, title = base:match("^(.-)%s+%-%s+(.+)$") end
+    local function clean(s)
+        return ((s or ""):gsub("_", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+    end
+    title, artist = clean(title or base), clean(artist)
+    if title == "" then title = clean(base) end
     return title, artist
 end
 
-local function str(v)
-    if v == nil or v == textutils.json_null then return "" end
-    return tostring(v)
+--- Key used to spot the same song twice: artist and title, lowercased, without spaces or punctuation.
+function L.song_key(artist, title)
+    local function n(s) return ((s or ""):lower():gsub("[%s%p]", "")) end
+    return n(artist) .. "\0" .. n(title)
 end
 
---- Read every manifest and audio file at a mounted floppy's root.
--- Returns songs (without .disk set), the disk number named by the manifests (or nil),
--- and a list of warnings.
+--- Set of the keys of every song in the library.
+function L.key_set()
+    local set = {}
+    for _, s in ipairs(L.songs) do set[L.song_key(s.artist, s.title)] = s end
+    return set
+end
+
+--- Every song at a mounted floppy's root. Returns songs (without .disk set).
 function L.read_disk(mount)
-    local manifest, disk_no, warnings = {}, nil, {}
     local files = fs.list(mount)
     table.sort(files)
-    for _, name in ipairs(files) do
-        if name:lower():match("%.json$") and not fs.isDir(fs.combine(mount, name)) then
-            local data = U.read_file(fs.combine(mount, name))
-            local ok, recs = pcall(textutils.unserializeJSON, data or "")
-            if ok and type(recs) == "table" then
-                if recs.songs then recs = recs.songs end
-                for _, r in ipairs(recs) do
-                    if type(r) == "table" and type(r.file) == "string" then
-                        manifest[r.file] = r
-                        if disk_no == nil and tonumber(r.disk) then disk_no = tonumber(r.disk) end
-                    end
-                end
-            else
-                warnings[#warnings + 1] = "bad manifest " .. name
-            end
-        end
-    end
     local songs = {}
     for _, name in ipairs(files) do
-        if name:lower():match("%.dfpwm$") then
-            local path = fs.combine(mount, name)
-            local r = manifest[name] or {}
-            local t, a = title_from_file(name)
-            local song = {
-                id = str(r.id) ~= "" and str(r.id) or name:gsub("%.dfpwm$", ""),
+        local path = fs.combine(mount, name)
+        if name:lower():match("%.dfpwm$") and not fs.isDir(path) then
+            local title, artist = L.parse_filename(name)
+            songs[#songs + 1] = {
+                id = (name:gsub("%.[dD][fF][pP][wW][mM]$", "")),
                 file = name,
-                title = str(r.title) ~= "" and str(r.title) or t,
-                artist = str(r.artist) ~= "" and str(r.artist) or a,
-                album = str(r.album),
+                title = title,
+                artist = artist,
                 bytes = fs.getSize(path),
             }
-            songs[#songs + 1] = song
         end
     end
-    return songs, disk_no, warnings
+    return songs
 end
 
 --- Replace everything we know about one disk.
@@ -714,7 +704,7 @@ function L.search(query)
     for _, s in ipairs(L.sorted("title")) do
         local hay = s._hay
         if not hay then
-            hay = lower(s.title .. " " .. s.artist .. " " .. (s.album or ""))
+            hay = lower(s.title .. " " .. s.artist)
             s._hay = hay
         end
         local ok = true
@@ -751,6 +741,7 @@ Ch.loc = {}         -- label -> { inv, slot }   (floppies sitting in chests)
 Ch.unknown = {}     -- floppies in chests we haven't identified: { inv, slot, nbt }
 Ch.blanks = {}      -- never-used / empty floppies in chests: { inv, slot }
 Ch.status = "idle"
+Ch.scanned = false   -- true once the first scan after boot has finished
 
 local DISK_ITEM = "computercraft:disk"
 local busy = false
@@ -1028,14 +1019,11 @@ end
 
 --- Index the floppy currently in drive d, labelling it if needed.
 local function index_drive(d)
-    local songs, disk_no, warnings = L.read_disk(d.mount)
-    for _, w in ipairs(warnings) do U.log("%s: %s", d.mount, w) end
+    local songs = L.read_disk(d.mount)
     local label = d.label
     if not L.disk_number(label) then
         if #songs == 0 then return nil end -- blank or foreign disk, leave it alone
-        local want = disk_no and L.label_for(disk_no)
-        if want and (L.disks[want] == nil) and Ch.where(want) == nil then label = want
-        else label = Ch.next_free_label() end
+        label = Ch.next_free_label()
         call(d.name, "setDiskLabel", label)
         d.label = label
         U.log("Labelled floppy in %s as %s", d.name, label)
@@ -1120,6 +1108,8 @@ function Ch.scan_new(full)
     end
     L.save()
     U.changed("library")
+    Ch.scanned = true
+    os.queueEvent("jb_scanned")
 end
 
 --- Ask the background worker to do something.
@@ -1980,16 +1970,33 @@ return P
 
 end
 __modules["master.ingest"] = function(...)
--- Drag-and-drop ingest: drop .dfpwm files (and their manifest-NN.json) onto the master computer's
--- screen and they are written to the right floppy (loading a blank one if needed) and indexed.
+-- Song uploads. Drop .dfpwm files onto the master computer's screen (or put them in /upload by any
+-- other means) and the master files them away by itself:
+--
+--   1. The drop is staged in /upload on the master's own drive, skipping songs already in the
+--      library (same artist and title) and songs already waiting in /upload.
+--   2. A background filer moves every staged song onto the fullest floppy that still has room,
+--      loading floppies from the chest as needed and labelling blank ones as new "jb-NNN" floppies.
+--      Songs that don't fit anywhere wait in /upload and are retried every minute, after every drop
+--      and after every scan (add blank floppies to the chest to make room).
+--
+-- The artist and title come from the file name ("Artist__Title.dfpwm" or "Artist - Title.dfpwm").
 -- Dropping a new jukebox.lua updates the master itself.
 local U = require("master.util")
 local L = require("master.library")
 local Ch = require("master.changer")
 
 local I = {}
-I.busy = false
-I.last = nil   -- summary of the last import, shown in the UI
+I.DIR = "/upload"
+I.busy = false     -- true while the filer is writing to floppies
+I.last = nil       -- summary of the last upload, shown in the UI
+I.pending = 0      -- songs waiting in /upload
+I.problem = nil    -- why songs are still waiting, if they are
+
+local RESERVE = 65536        -- left free on every floppy
+local PER_FILE = 4096        -- filesystem slack allowed per file
+local MASTER_RESERVE = 262144 -- left free on the master's own drive when staging
+local RETRY_MS = 60000
 
 local function size_of(h)
     local ok, size = pcall(h.seek, "end")
@@ -2007,61 +2014,95 @@ local function read_all(h)
     return table.concat(parts)
 end
 
-local function copy_to(h, path)
+-- Copy from an open read handle to path. Returns true, or false and an error (and removes the
+-- partial file).
+local function copy_handle(h, path)
     pcall(h.seek, "set", 0)
-    local out = fs.open(path, "wb")
-    if not out then return false end
-    while true do
-        local chunk = h.read(65536)
-        if not chunk or #chunk == 0 then break end
-        out.write(chunk)
-    end
-    out.close()
+    local out, err = fs.open(path, "wb")
+    if not out then return false, err end
+    local ok, e = pcall(function()
+        while true do
+            local chunk = h.read(65536)
+            if not chunk or #chunk == 0 then break end
+            out.write(chunk)
+        end
+    end)
+    pcall(out.close)
+    if not ok then pcall(fs.delete, path); return false, e end
     return true
 end
 
--- Pick a disk for files that don't say which disk they belong to.
-local function auto_label(bytes)
-    local best
-    for label, info in pairs(L.disks) do
-        if info.free and info.free > bytes + 300000 and Ch.where(label) then
-            if not best or info.free < L.disks[best].free then best = label end
-        end
+local function copy_file(src, dst)
+    local h, err = fs.open(src, "rb")
+    if not h then return false, err end
+    local ok, e = copy_handle(h, dst)
+    h.close()
+    if ok and fs.getSize(dst) ~= fs.getSize(src) then
+        pcall(fs.delete, dst)
+        return false, "short write"
     end
-    return best or Ch.next_free_label()
+    return ok, e
 end
 
-function I.handle(transfer)
-    if I.busy then
-        U.log("Still importing the previous drop; drop again when it finishes")
-        return
+--- A file name CC can store: no control characters or "*:<>?|/\.
+function I.safe_name(name)
+    name = name:gsub('[%c"%*:<>%?|/\\]', ""):gsub("%s+", " "):gsub("^[%s%.]+", ""):gsub("%s+$", "")
+    return name
+end
+
+local function key_of(name)
+    local title, artist = L.parse_filename(name)
+    return L.song_key(artist, title), artist, title
+end
+
+local function label_of(name)
+    local title, artist = L.parse_filename(name)
+    return artist ~= "" and (artist .. " - " .. title) or title
+end
+
+local function list_staged()
+    if not fs.isDir(I.DIR) then return {} end
+    local out = {}
+    for _, name in ipairs(fs.list(I.DIR)) do
+        local path = fs.combine(I.DIR, name)
+        if name:lower():match("%.dfpwm$") and not fs.isDir(path) then
+            out[#out + 1] = { name = name, path = path, size = fs.getSize(path) }
+        end
     end
-    I.busy = true
+    return out
+end
+
+local function count_staged()
+    I.pending = #list_staged()
+    return I.pending
+end
+
+local function names_list(list, max)
+    local out = {}
+    for i = 1, math.min(#list, max) do out[i] = list[i] end
+    local s = table.concat(out, ", ")
+    if #list > max then s = s .. (", and %d more"):format(#list - max) end
+    return s
+end
+
+---------------------------------------------------------------------------
+-- Receiving a drop (never waits, so a second drop is never missed)
+---------------------------------------------------------------------------
+function I.handle(transfer)
     U.changed("ingest")
     local ok, err = pcall(function()
         local files = transfer.getFiles()
-        local audio, manifests, records, self_update = {}, {}, {}, nil
+        local audio, self_update = {}, nil
 
         for _, h in ipairs(files) do
             local name = h.getName():match("[^/\\]+$") or h.getName()
             local lname = name:lower()
             if lname:match("%.dfpwm$") then
                 audio[#audio + 1] = { name = name, h = h, size = size_of(h) }
-            elseif lname:match("%.json$") then
-                local data = read_all(h)
-                manifests[#manifests + 1] = { name = name, data = data }
-                local okj, recs = pcall(textutils.unserializeJSON, data)
-                if okj and type(recs) == "table" then
-                    for _, r in ipairs(recs.songs or recs) do
-                        if type(r) == "table" and r.file then records[r.file] = r end
-                    end
-                else
-                    U.log("Ignoring unreadable manifest %s", name)
-                end
             elseif lname == "jukebox.lua" or lname == "startup.lua" then
                 self_update = read_all(h)
             else
-                U.log("Ignoring %s (not .dfpwm/.json)", name)
+                U.log("Ignoring %s (not a .dfpwm file)", name)
             end
         end
 
@@ -2078,95 +2119,209 @@ function I.handle(transfer)
                 os.reboot()
             end
         end
+        if #audio == 0 then return end
 
-        if #audio == 0 then
-            if #manifests > 0 then U.log("Dropped manifests but no .dfpwm files") end
-            return
-        end
+        if not fs.isDir(I.DIR) then fs.makeDir(I.DIR) end
+        local have = L.key_set()
+        for _, f in ipairs(list_staged()) do have[(key_of(f.name))] = true end
 
-        -- Group audio by target floppy.
-        local groups, order = {}, {}
-        local unassigned, unassigned_bytes = {}, 0
+        local free = fs.getFreeSpace(I.DIR) - MASTER_RESERVE
+        local staged, dups, full = 0, {}, {}
         for _, a in ipairs(audio) do
-            local r = records[a.name]
-            local disk = r and tonumber(r.disk)
-            if disk then
-                local label = L.label_for(disk)
-                if not groups[label] then groups[label] = { files = {}, bytes = 0 }; order[#order + 1] = label end
-                table.insert(groups[label].files, a)
-                groups[label].bytes = groups[label].bytes + a.size
+            local name = I.safe_name(a.name)
+            if not name:lower():match("%.dfpwm$") or #name <= 6 then name = "Untitled " .. U.epoch() .. ".dfpwm" end
+            local key = key_of(name)
+            if have[key] then
+                dups[#dups + 1] = label_of(name)
+            elseif a.size + PER_FILE > free then
+                full[#full + 1] = label_of(name)
             else
-                unassigned[#unassigned + 1] = a
-                unassigned_bytes = unassigned_bytes + a.size
-            end
-        end
-        if #unassigned > 0 then
-            local label = auto_label(unassigned_bytes)
-            if not groups[label] then groups[label] = { files = {}, bytes = 0 }; order[#order + 1] = label end
-            for _, a in ipairs(unassigned) do table.insert(groups[label].files, a) end
-            groups[label].bytes = groups[label].bytes + unassigned_bytes
-        end
-
-        local added, failed = 0, 0
-        for _, label in ipairs(order) do
-            local g = groups[label]
-            I.last = ("Importing %d songs to %s..."):format(#g.files, label)
-            U.changed("ingest")
-            local d, e
-            if L.disks[label] or Ch.where(label) then
-                d, e = Ch.ensure(label, { lock = true })
-            else
-                d, e = Ch.new_disk(label)
-                if d then U.log("Started new floppy %s in %s", label, d.name) end
-            end
-            if not d then
-                U.log("Import to %s failed: %s", label, tostring(e))
-                failed = failed + #g.files
-            else
-                local ok2, e2 = pcall(function()
-                    local free = fs.getFreeSpace(d.mount)
-                    if free < g.bytes + 4096 then
-                        error(("%s has %d KB free but these files need %d KB"):format(label,
-                            math.floor(free / 1024), math.floor(g.bytes / 1024)))
-                    end
-                    for _, a in ipairs(g.files) do
-                        if copy_to(a.h, fs.combine(d.mount, a.name)) then added = added + 1
-                        else failed = failed + 1; U.log("Could not write %s", a.name) end
-                    end
-                    for _, m in ipairs(manifests) do
-                        local mp = fs.combine(d.mount, m.name)
-                        if m.name:lower() == "songs.json" and fs.exists(mp) then
-                            -- Don't clobber a cumulative manifest; keep this batch beside it.
-                            mp = fs.combine(d.mount, ("manifest-%d.json"):format(U.epoch() % 1000000))
-                        end
-                        U.write_file(mp, m.data)
-                    end
-                    Ch.reindex(d)
-                end)
-                Ch.unlock(d)
-                if not ok2 then
-                    U.log("Import to %s failed: %s", label, tostring(e2))
-                    failed = failed + #g.files
+                local okc, e = copy_handle(a.h, fs.combine(I.DIR, name))
+                if okc then
+                    staged = staged + 1
+                    have[key] = true
+                    free = free - a.size - PER_FILE
+                else
+                    U.log("Could not store %s: %s", name, tostring(e))
+                    full[#full + 1] = label_of(name)
                 end
             end
         end
-        I.last = ("Imported %d songs%s"):format(added, failed > 0 and (", " .. failed .. " failed (see log)") or "")
-        U.log(I.last)
+
+        local msg = ("Received %d song%s"):format(staged, staged == 1 and "" or "s")
+        if #dups > 0 then msg = msg .. (", skipped %d already in the library"):format(#dups) end
+        if #full > 0 then msg = msg .. (", %d didn't fit on the master (drop them again later)"):format(#full) end
+        I.last = msg
+        U.log(msg)
+        if #dups > 0 then U.log("Already have: %s", names_list(dups, 8)) end
+        if #full > 0 then U.log("Not stored: %s", names_list(full, 8)) end
+        count_staged()
+        os.queueEvent("jb_upload")
     end)
-    for _, h in ipairs((pcall(transfer.getFiles) and transfer.getFiles()) or {}) do pcall(h.close) end
-    I.busy = false
+    if transfer and transfer.getFiles then
+        local okf, files = pcall(transfer.getFiles)
+        for _, h in ipairs(okf and files or {}) do pcall(h.close) end
+    end
     if not ok then
-        I.last = "Import failed: " .. tostring(err)
+        I.last = "Upload failed: " .. tostring(err)
         U.log(I.last)
     end
     U.changed("ingest")
 end
 
+---------------------------------------------------------------------------
+-- Filing staged songs onto floppies
+---------------------------------------------------------------------------
+
+-- Fullest known floppy that is in a chest or drive and has room for `bytes`, skipping `tried`.
+local function fullest_with_room(bytes, tried)
+    local best
+    for label, info in pairs(L.disks) do
+        if not tried[label] and info.free and info.free - RESERVE >= bytes + PER_FILE and Ch.where(label) then
+            if not best or info.free < L.disks[best].free then best = label end
+        end
+    end
+    return best
+end
+
+--- Move everything in /upload onto floppies. Returns the number of songs filed.
+function I.file_pending()
+    local staged = list_staged()
+    I.pending = #staged
+    if #staged == 0 then I.problem = nil; return 0 end
+    -- Wait until every floppy has been read once, so duplicates and free space are known.
+    if not Ch.scanned then I.problem = "waiting for the floppy scan"; return 0 end
+    I.busy = true
+    U.changed("ingest")
+
+    -- Songs put in /upload by hand haven't been checked against the library yet.
+    local have = L.key_set()
+    local todo, dups = {}, {}
+    for _, f in ipairs(staged) do
+        local key = key_of(f.name)
+        if have[key] then
+            dups[#dups + 1] = label_of(f.name)
+            fs.delete(f.path)
+        else
+            have[key] = true
+            todo[#todo + 1] = f
+        end
+    end
+    table.sort(todo, function(a, b) return a.size > b.size end)
+
+    local filed, labels, problem = 0, {}, nil
+    local tried = {}
+    for _ = 1, 64 do
+        if #todo == 0 then break end
+        local smallest = todo[#todo].size
+        local label = fullest_with_room(smallest, tried)
+        local d, e, fresh
+        if label then
+            I.last = ("Filing %d song%s onto %s..."):format(#todo, #todo == 1 and "" or "s", label)
+            U.changed("ingest")
+            d, e = Ch.ensure(label, { lock = true })
+        else
+            label = Ch.next_free_label()
+            I.last = ("Filing %d song%s onto a new floppy..."):format(#todo, #todo == 1 and "" or "s")
+            U.changed("ingest")
+            d, e = Ch.new_disk(label)
+            fresh = true
+            if d then U.log("Started new floppy %s in %s", label, d.name) end
+        end
+        if not d then
+            if fresh then problem = tostring(e); break end
+            U.log("Could not load %s: %s", label, tostring(e))
+            tried[label] = true
+        else
+            local written, rest = {}, {}
+            local okw, ew = pcall(function()
+                for _, f in ipairs(todo) do
+                    local dst = fs.combine(d.mount, f.name)
+                    if fs.getFreeSpace(d.mount) - RESERVE < f.size + PER_FILE then
+                        rest[#rest + 1] = f
+                    elseif fs.exists(dst) and fs.getSize(dst) == f.size then
+                        written[#written + 1] = f   -- already there (an earlier run stopped part way)
+                    else
+                        local okc, ec = copy_file(f.path, dst)
+                        if okc then
+                            written[#written + 1] = f
+                        else
+                            U.log("Could not write %s to %s: %s", f.name, label, tostring(ec))
+                            rest[#rest + 1] = f
+                        end
+                    end
+                end
+            end)
+            if not okw then U.log("Writing to %s failed: %s", label, tostring(ew)) end
+            pcall(Ch.reindex, d)
+            Ch.unlock(d)
+            -- Only now that the floppy is indexed, so the songs are never in neither place.
+            local done = {}
+            for _, f in ipairs(written) do
+                done[f] = true
+                pcall(fs.delete, f.path)
+            end
+            local left = {}
+            for _, f in ipairs(todo) do if not done[f] then left[#left + 1] = f end end
+            todo = left
+            filed = filed + #written
+            if #written > 0 then labels[#labels + 1] = label end
+            if #written == 0 then
+                tried[label] = true
+                if fresh then problem = "a new floppy had no room for these songs"; break end
+            end
+        end
+    end
+    if #todo > 0 and not problem then problem = "no floppy has room" end
+
+    local msg
+    if filed > 0 then
+        msg = ("Added %d song%s to %s"):format(filed, filed == 1 and "" or "s", table.concat(labels, ", "))
+    else
+        msg = "Added no songs"
+    end
+    if #dups > 0 then msg = msg .. (", skipped %d already in the library"):format(#dups) end
+    if #todo > 0 then msg = msg .. ("; %d waiting in /upload: %s"):format(#todo, problem) end
+    if filed > 0 or #dups > 0 or problem ~= I.problem then U.log(msg) end
+    if #dups > 0 then U.log("Already have: %s", names_list(dups, 8)) end
+    I.last = msg
+    I.problem = #todo > 0 and problem or nil
+    I.pending = #todo
+    I.busy = false
+    U.changed("ingest")
+    return filed
+end
+
+--- Receives drops.
 function I.task()
     while true do
         local _, transfer = os.pullEvent("file_transfer")
         I.handle(transfer)
     end
+end
+
+--- Files staged songs: on boot (after the first scan), after every drop and scan, and every
+-- minute while songs are waiting.
+function I.filer_task()
+    while true do
+        local ok, err = pcall(I.file_pending)
+        if not ok then
+            I.busy = false
+            I.last = "Upload failed: " .. tostring(err)
+            U.log(I.last)
+            U.changed("ingest")
+        end
+        local t = I.pending > 0 and os.startTimer(RETRY_MS / 1000) or nil
+        while true do
+            local ev, id = os.pullEvent()
+            if ev == "jb_upload" or ev == "jb_scanned" or (ev == "timer" and id == t) then break end
+        end
+    end
+end
+
+--- Ask the filer to look at /upload now.
+function I.kick()
+    os.queueEvent("jb_upload")
 end
 
 return I
@@ -2318,6 +2473,7 @@ local U = require("master.util")
 local L = require("master.library")
 local P = require("master.player")
 local N = require("master.net")
+local I = require("master.ingest")
 
 local Cmd = {}
 Cmd.actions = {}                         -- rescan / installer / gps_disk / show_key (set by main and console)
@@ -2464,7 +2620,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
-    say("Other:     status, scan [full], installer, gpsdisk, key")
+    say("Other:     status, scan [full], upload, installer, gpsdisk, key")
     say("<song> is words to search for, or a number from the last list. <spk> is an ID or name.")
     say("Up/Down recall earlier commands; Tab completes. 'help <command>' for more.")
 end)
@@ -2530,7 +2686,7 @@ def("vol", "vol <0-100>  |  vol <spk> <0-200>",
 end)
 
 ---------------------------------------------------------------------------
-def("find", "find <words>", "Search titles, artists and albums. Then: play 3, add 3, next 3.", function(args)
+def("find", "find <words>", "Search titles and artists. Then: play 3, add 3, next 3.", function(args)
     if #args == 0 then return warn("Usage: find <words>") end
     local songs = L.search(table.concat(args, " "))
     if #songs == 0 then return warn("No songs match \"%s\"", table.concat(args, " ")) end
@@ -2683,6 +2839,16 @@ def("scan", "scan [full]", "Read new floppies; 'full' re-reads every floppy.", f
     say(full and "Re-reading every floppy..." or "Scanning for new floppies...")
 end)
 
+def("upload", "upload", "Show songs waiting in /upload and try to file them onto floppies now.", function()
+    if I.pending == 0 then
+        say("Nothing waiting. Drop .dfpwm files on this screen to add songs.")
+    else
+        say("%d song%s waiting in /upload%s. Trying again now...", I.pending, I.pending == 1 and "" or "s",
+            I.problem and (": " .. I.problem) or "")
+    end
+    Cmd.actions.upload()
+end)
+
 def("installer", "installer", "Write a speaker installer floppy.", function()
     local _, msg = Cmd.actions.installer(); say(msg)
 end)
@@ -2815,7 +2981,12 @@ function Con.draw()
         #Ch.drive_list, #Ch.invs, Ch.status), colors.lightGray)
     line(5, (" Speakers online: %d   Now: %s [%s]"):format(N.online_count(),
         P.current and P.current.title or "-", P.state), colors.lightGray)
-    line(6, " Type help for commands. Drop song files here to add them.", colors.white, colors.gray)
+    if I.pending > 0 and not I.busy then
+        line(6, (" %d song%s waiting in /upload: %s"):format(I.pending, I.pending == 1 and "" or "s",
+            I.problem or "filing soon"), colors.black, colors.orange)
+    else
+        line(6, " Type help for commands. Drop .dfpwm song files here to add them.", colors.white, colors.gray)
+    end
 
     local n = log_lines()
     scroll = U.clamp(scroll, 0, math.max(0, #U.logs - n))
@@ -3230,7 +3401,7 @@ local function cut(s, n)
 end
 
 local function art_colour(s)
-    local key = (s.album and s.album ~= "" and s.album) or s.artist or s.title or ""
+    local key = (s.artist ~= "" and s.artist) or s.title or ""
     local h = 0
     for i = 1, #key do h = (h * 31 + key:byte(i)) % 65536 end
     return ART[h % #ART + 1]
@@ -3242,6 +3413,9 @@ local function status_text(with_toast)
     if I.busy then return I.last or "Importing...", false end
     if with_toast and A.toast and U.epoch() < A.toast_until then return A.toast, false end
     if P.error then return P.error, true end
+    if I.pending > 0 and I.problem then
+        return ("%d song%s waiting: %s"):format(I.pending, I.pending == 1 and "" or "s", I.problem), true
+    end
     if Ch.status ~= "idle" then return Ch.status, false end
     return nil
 end
@@ -3490,7 +3664,7 @@ local function view_search(lay)
     local x0, x1 = lay.x0, lay.x1
     local fy = lay.wide and 6 or 2
     local fw = x1 - x0 + 1
-    field(x0, fy, fw, A.query, "Songs, artists, albums")
+    field(x0, fy, fw, A.query, "Songs and artists")
     if A.query ~= "" then
         cv:text(x1 - 9, fy, "\215 Clear", T.dim, T.raised)
         cv:region(x1 - 10, fy, 11, 1, function() A.query = ""; A.scroll.search = 1 end)
@@ -4921,11 +5095,12 @@ local function run()
         rescan = function(full) Ch.request({ kind = "scan", full = full }) end,
         installer = function() return Inst.make(SPEAKER.source, secret) end,
         gps_disk = function() return Inst.make_gps() end,
+        upload = function() I.kick() end,
     }
     A.actions, Con.actions = actions, actions
 
     local mon, mon_name = find_monitor(cfg)
-    local tasks = { P.task, N.task, Ch.task, I.task }
+    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task }
     if mon then
         A.init(cfg, mon, mon_name)
         Con.monitor_name = mon_name

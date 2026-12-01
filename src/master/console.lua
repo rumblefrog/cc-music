@@ -69,7 +69,12 @@ function Con.draw()
         #Ch.drive_list, #Ch.invs, Ch.status), colors.lightGray)
     line(5, (" Speakers online: %d   Now: %s [%s]"):format(N.online_count(),
         P.current and P.current.title or "-", P.state), colors.lightGray)
-    line(6, " Type help for commands. Drop song files here to add them.", colors.white, colors.gray)
+    if I.pending > 0 and not I.busy then
+        line(6, (" %d song%s waiting in /upload: %s"):format(I.pending, I.pending == 1 and "" or "s",
+            I.problem or "filing soon"), colors.black, colors.orange)
+    else
+        line(6, " Type help for commands. Drop .dfpwm song files here to add them.", colors.white, colors.gray)
+    end
 
     local n = log_lines()
     scroll = U.clamp(scroll, 0, math.max(0, #U.logs - n))

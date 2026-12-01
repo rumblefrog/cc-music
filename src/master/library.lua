@@ -1,9 +1,7 @@
 -- Song library: an index of every song on every floppy, cached on the master.
 --
--- Each floppy holds <id>.dfpwm files at its root plus JSON manifests (songs.json / manifest-NN.json),
--- each a JSON array of {id, file, title, artist, album, duration, bytes, disk}. Floppies are labelled
--- "jb-NNN" from the manifest's disk number. Files without a manifest entry are still indexed using
--- their filename as the title.
+-- Each floppy holds "Artist__Title.dfpwm" files at its root (see L.parse_filename); the file name is
+-- the only metadata. Floppies are labelled "jb-NNN".
 local U = require("master.util")
 local proto = require("shared.proto")
 
@@ -47,68 +45,60 @@ end
 function L.save()
     local songs = {}
     for i, s in ipairs(L.songs) do
-        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, album = s.album,
-            bytes = s.bytes, disk = s.disk }
+        songs[i] = { id = s.id, file = s.file, title = s.title, artist = s.artist, bytes = s.bytes, disk = s.disk }
     end
     U.save_table(DB, { songs = songs, disks = L.disks, nbt = L.nbt })
 end
 
-local function title_from_file(name)
-    local base = name:gsub("%.dfpwm$", "")
-    local artist, title = base:match("^(.-)%s+%-%s+(.+)$")
-    if not artist then artist, title = base:match("^(.-)__(.+)$") end
-    title = (title or base):gsub("[_]", " ")
-    artist = artist and artist:gsub("[_]", " ") or ""
+--- Artist and title from a song's file name:
+--   "Artist__Title.dfpwm"   what the converter writes; hyphens anywhere stay as they are
+--   "Artist - Title.dfpwm"  for files named by hand; split on the first " - "
+--   "Title.dfpwm"           no artist
+-- Underscores become spaces.
+function L.parse_filename(name)
+    local base = name:gsub("%.[dD][fF][pP][wW][mM]$", "")
+    local artist, title = base:match("^(.-)__(.+)$")
+    if not artist then artist, title = base:match("^(.-)%s+%-%s+(.+)$") end
+    local function clean(s)
+        return ((s or ""):gsub("_", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+    end
+    title, artist = clean(title or base), clean(artist)
+    if title == "" then title = clean(base) end
     return title, artist
 end
 
-local function str(v)
-    if v == nil or v == textutils.json_null then return "" end
-    return tostring(v)
+--- Key used to spot the same song twice: artist and title, lowercased, without spaces or punctuation.
+function L.song_key(artist, title)
+    local function n(s) return ((s or ""):lower():gsub("[%s%p]", "")) end
+    return n(artist) .. "\0" .. n(title)
 end
 
---- Read every manifest and audio file at a mounted floppy's root.
--- Returns songs (without .disk set), the disk number named by the manifests (or nil),
--- and a list of warnings.
+--- Set of the keys of every song in the library.
+function L.key_set()
+    local set = {}
+    for _, s in ipairs(L.songs) do set[L.song_key(s.artist, s.title)] = s end
+    return set
+end
+
+--- Every song at a mounted floppy's root. Returns songs (without .disk set).
 function L.read_disk(mount)
-    local manifest, disk_no, warnings = {}, nil, {}
     local files = fs.list(mount)
     table.sort(files)
-    for _, name in ipairs(files) do
-        if name:lower():match("%.json$") and not fs.isDir(fs.combine(mount, name)) then
-            local data = U.read_file(fs.combine(mount, name))
-            local ok, recs = pcall(textutils.unserializeJSON, data or "")
-            if ok and type(recs) == "table" then
-                if recs.songs then recs = recs.songs end
-                for _, r in ipairs(recs) do
-                    if type(r) == "table" and type(r.file) == "string" then
-                        manifest[r.file] = r
-                        if disk_no == nil and tonumber(r.disk) then disk_no = tonumber(r.disk) end
-                    end
-                end
-            else
-                warnings[#warnings + 1] = "bad manifest " .. name
-            end
-        end
-    end
     local songs = {}
     for _, name in ipairs(files) do
-        if name:lower():match("%.dfpwm$") then
-            local path = fs.combine(mount, name)
-            local r = manifest[name] or {}
-            local t, a = title_from_file(name)
-            local song = {
-                id = str(r.id) ~= "" and str(r.id) or name:gsub("%.dfpwm$", ""),
+        local path = fs.combine(mount, name)
+        if name:lower():match("%.dfpwm$") and not fs.isDir(path) then
+            local title, artist = L.parse_filename(name)
+            songs[#songs + 1] = {
+                id = (name:gsub("%.[dD][fF][pP][wW][mM]$", "")),
                 file = name,
-                title = str(r.title) ~= "" and str(r.title) or t,
-                artist = str(r.artist) ~= "" and str(r.artist) or a,
-                album = str(r.album),
+                title = title,
+                artist = artist,
                 bytes = fs.getSize(path),
             }
-            songs[#songs + 1] = song
         end
     end
-    return songs, disk_no, warnings
+    return songs
 end
 
 --- Replace everything we know about one disk.
@@ -186,7 +176,7 @@ function L.search(query)
     for _, s in ipairs(L.sorted("title")) do
         local hay = s._hay
         if not hay then
-            hay = lower(s.title .. " " .. s.artist .. " " .. (s.album or ""))
+            hay = lower(s.title .. " " .. s.artist)
             s._hay = hay
         end
         local ok = true

@@ -31,7 +31,7 @@ wired modem network can push a floppy into a disk drive on the same network and 
 | Advanced monitor, 8 wide x 6 tall | Touch UI. Any size works; 8x6 at text scale 1 gives about 82x40 characters. |
 | Wired modems + networking cable | Connect the computer, the disk drives and the storage chest(s) into one network. Right-click each wired modem so it turns red ("connected"). |
 | 2 or 3 disk drives | On the wired network (not directly touching the computer). One plays, one preloads the next song's floppy, a third helps with imports/scans. 1 works but songs on another floppy then take a moment to load. |
-| Chest(s) | On the wired network. Holds the song floppies (a double chest holds 54, enough for ~2,800 songs). Add a few blank floppies for drag-and-drop imports. |
+| Chest(s) | On the wired network. Holds the song floppies (a double chest holds 54, enough for ~2,800 songs). Add a few empty floppies: the master labels them as it needs new ones for uploads. |
 
 Keep other inventories off this wired network, or list the chests to use in the config (below):
 the master treats every inventory it sees as floppy storage.
@@ -93,21 +93,32 @@ ever touch the speakers once.
 
 ## Adding songs
 
-Use `tools/convert/ccm-convert.sh` to turn YouTube/Spotify/local audio into DFPWM batches
-(see `tools/convert/README.md`) and [docs/upload.md](upload.md) for the upload limits.
+Use `tools/convert/ccm-convert.sh` to turn YouTube/Spotify/local audio into DFPWM (see
+`tools/convert/README.md`). It writes `Artist__Title.dfpwm` files into drop folders, each one
+drag-and-drop's worth (up to 32 files, under 16 MB). [docs/upload.md](upload.md) has the upload limits.
 
-- **Easiest:** with the jukebox running, right-click the master computer and drop one batch folder's
-  files (up to 32 files, under 16 MB) onto its screen. The master loads the right floppy (or labels a
-  blank one as `jb-NNN`), writes the files, and indexes them. Repeat per batch.
+- **Drop them on the master.** Right-click the master computer and drop all the files of one drop
+  folder onto its screen. That's it. The master:
+  1. keeps them in `/upload` on its own drive, skipping songs it already has (same artist and title,
+     ignoring case, spaces and punctuation) and saying how many it skipped;
+  2. writes them onto the fullest floppy that still has room, biggest songs first, loading floppies
+     from the chest as needed;
+  3. when no floppy has room, takes an empty floppy from the chest and labels it as the next
+     `jb-NNN`. Keep a few empty floppies in the chest. If it runs out, the songs wait in `/upload`
+     and the screen says so; add floppies and type `upload` (or wait, it retries every minute).
+
+  You can drop the next folder straight away; `/upload` empties as songs are filed.
 - **By hand:** write songs onto floppies anywhere, put the floppies in the storage chest, then tap
   *Scan new* on the monitor. New floppies get loaded, read, and labelled.
 
-Each floppy holds `<name>.dfpwm` files at its root plus JSON manifests (`songs.json` or
-`manifest-NN.json`, arrays of `{id, file, title, artist, album, duration, bytes, disk}`). A floppy
-without a manifest still works: titles come from file names.
+A floppy holds `.dfpwm` files at its root, and each file's name gives the artist and title:
+`Artist__Title.dfpwm` (hyphens anywhere are fine), `Artist - Title.dfpwm` (split on the first " - ";
+handy when naming files yourself), or just `Title.dfpwm`. The file name is the only metadata, so
+rename a file to fix its title.
 
 *Scan new* only reads floppies it hasn't seen. *Full scan* re-reads every floppy (about 15 seconds
-for 40 floppies) and forgets floppies that were taken out. Playback keeps going during scans.
+for 40 floppies) and forgets floppies that were taken out. Playback keeps going during scans and
+uploads.
 
 ## Using the monitor
 
@@ -115,7 +126,7 @@ for 40 floppies) and forgets floppies that were taken out. Playback keeps going 
   floppies. Status messages (scans, imports, errors) show at the bottom of the sidebar.
 - **Library:** every song, sorted by title or artist. The letters down the right edge jump to that
   letter and the arrows page through. Tap a song for *Play Now*, *Play Next* or *Add to Up Next*.
-- **Search:** on-screen keyboard; matches title, artist and album.
+- **Search:** on-screen keyboard; matches title and artist.
 - **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
   *Clear* act on the queue; *Autoplay* keeps playing when the queue runs out (see below).
 - **Speakers:** every speaker that has checked in, online or not, with volume and mute, plus
@@ -166,7 +177,7 @@ the master computer and type; the jukebox keeps running while you do. `help` lis
 | --- | --- |
 | `play [song]`, `pause`, `skip` (or `next`), `prev`, `stop`, `seek 1:30` | Playback. `play` alone resumes. |
 | `vol 60`, `vol +10` | Master volume in percent (100 is the speakers' maximum). |
-| `find <words>` | Search title, artist and album; results are numbered. |
+| `find <words>` | Search title and artist; results are numbered. |
 | `play 3`, `add 3`, `next 3` | Play now, add to the end of Up Next, or play after this song. Instead of a number you can give search words, e.g. `add daft one more`. |
 | `queue`, `remove 2`, `clear` | List Up Next (numbered), remove one, or empty it. `play 2` after `queue` plays that entry. |
 | `shuffle [on/off]`, `repeat [off/all/one]`, `autoplay [on/off]` | Modes. |
@@ -175,6 +186,7 @@ the master computer and type; the jukebox keeps running while you do. `help` lis
 | `mute <spk/all>`, `unmute <spk/all>`, `vol <spk> 50` | Per-speaker volume (0 to 200%). |
 | `pos <spk> <x> <y> <z>`, `pos <spk> clear` | Type a position for a speaker without GPS. |
 | `forget <spk>`, `update [spk]`, `resync` | Speaker upkeep. |
+| `upload` | Songs waiting in `/upload` (and why), and try filing them onto floppies now. |
 | `status`, `scan [full]`, `installer`, `gpsdisk`, `key` | Everything else that used to be a key. |
 
 `<spk>` is a speaker's ID (`12` or `#12`), its name, or a unique part of its name. Put a name with
@@ -270,7 +282,8 @@ Run `lua5.2 tests/run.lua` (or 5.3/5.4). The integration test boots a master and
 the simulator, plays four songs spread over three floppies with two drives, and checks that playback
 is bit-exact and gapless, that speakers on different computers start every chunk on the same tick,
 that a speaker booting mid-song is sample-aligned, that forged, tampered and replayed packets are
-ignored, that drag-and-drop import fills a blank floppy, that an outdated speaker updates itself over
+ignored, that dropped songs go onto the fullest floppy with room and then a blank one, that
+duplicates are skipped, that songs wait in `/upload` until a blank floppy is added, that an outdated speaker updates itself over
 the air without the key being sent, and that pause/resume works.
 
 The simulator doesn't run the real game, so a real-server check is still worth doing.

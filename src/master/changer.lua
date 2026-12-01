@@ -14,6 +14,7 @@ Ch.loc = {}         -- label -> { inv, slot }   (floppies sitting in chests)
 Ch.unknown = {}     -- floppies in chests we haven't identified: { inv, slot, nbt }
 Ch.blanks = {}      -- never-used / empty floppies in chests: { inv, slot }
 Ch.status = "idle"
+Ch.scanned = false   -- true once the first scan after boot has finished
 
 local DISK_ITEM = "computercraft:disk"
 local busy = false
@@ -291,14 +292,11 @@ end
 
 --- Index the floppy currently in drive d, labelling it if needed.
 local function index_drive(d)
-    local songs, disk_no, warnings = L.read_disk(d.mount)
-    for _, w in ipairs(warnings) do U.log("%s: %s", d.mount, w) end
+    local songs = L.read_disk(d.mount)
     local label = d.label
     if not L.disk_number(label) then
         if #songs == 0 then return nil end -- blank or foreign disk, leave it alone
-        local want = disk_no and L.label_for(disk_no)
-        if want and (L.disks[want] == nil) and Ch.where(want) == nil then label = want
-        else label = Ch.next_free_label() end
+        label = Ch.next_free_label()
         call(d.name, "setDiskLabel", label)
         d.label = label
         U.log("Labelled floppy in %s as %s", d.name, label)
@@ -383,6 +381,8 @@ function Ch.scan_new(full)
     end
     L.save()
     U.changed("library")
+    Ch.scanned = true
+    os.queueEvent("jb_scanned")
 end
 
 --- Ask the background worker to do something.
