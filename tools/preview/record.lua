@@ -84,8 +84,9 @@ sim:write_file(master, "/startup.lua", master_src)
 sim:write_file(master, "/jukebox/config.lua", "{ autoplay = true }")
 sim:attach(master, "top", sim:make_modem("top"))
 
--- The 8x6 advanced monitor at text scale 1 is 82 x 40 characters.
-local W, H = 82, 40
+-- Monitor size in characters (text scale 1): a 6x4 advanced monitor is 61 x 26 (the default),
+-- 8x6 is 82 x 40. Pass others as the 2nd and 3rd arguments.
+local W, H = tonumber(arg and arg[2]) or 61, tonumber(arg and arg[3]) or 26
 local mon = sim:make_monitor("monitor_0", W, H)
 local fgrows, bgrows, palette = {}, {}, {}
 local DEFAULT_PALETTE = { 0xF0F0F0, 0xF2B233, 0xE57FD8, 0x99B2F2, 0xDEDE6C, 0x7FCC19, 0xF2B2CC, 0x4C4C4C,
@@ -179,8 +180,11 @@ local function screen_has(text)
 end
 
 local function tap_index(ch, after)
-    for y = 1, H do
-        if mon.rows[y]:sub(W - 1, W - 1) == ch then return tap(W - 1, y, after) end
+    -- Short monitors show every other letter; use the nearest one shown at or before ch.
+    for c = ch:byte(), ("A"):byte(), -1 do
+        for y = 1, H do
+            if mon.rows[y]:sub(W - 1, W - 1) == string.char(c) then return tap(W - 1, y, after) end
+        end
     end
     error("index letter not on the monitor: " .. ch .. "\n" .. table.concat(mon.rows, "\n"))
 end
@@ -205,112 +209,134 @@ assert(sim:run_until(function() return screen_has(#SONGS .. " songs on") end, 60
 assert(sim:run_until(function() return N_online() == 3 end, 15000), "speakers did not check in")
 hold(1500)
 
--- Row of the play/pause button label in the now-playing bar.
-local function bar_row() local _, y = find("    \16    ") ; return y end
-local function bar_row_any()
+-- Helpers that work at any monitor size.
+local function find_last(text)
     for y = H, 1, -1 do
-        if mon.rows[y]:find("    \16    ", 1, true) or mon.rows[y]:find("    ||    ", 1, true) then return y end
+        local x = mon.rows[y]:find(text, 1, true)
+        if x then return x, y end
     end
-    error("no play button")
+end
+local function tap_last(text, after)
+    local x, y = find_last(text)
+    assert(x, "not on the monitor: " .. text .. "\n" .. table.concat(mon.rows, "\n"))
+    tap(x + math.floor((#text - 1) / 2), y, after)
+end
+-- The play / pause button: "||" or a lone play triangle, in the bottom rows.
+local function tap_play(after)
+    for y = H, H - 8, -1 do
+        local row = mon.rows[y]
+        local x = row:find("||", 1, true) or row:find("[^\16]\16[^\16]")
+        if x then
+            if row:sub(x, x) ~= "|" then x = x + 1 end
+            return tap(x, y, after)
+        end
+    end
+    error("no play button\n" .. table.concat(mon.rows, "\n"))
+end
+-- The progress row: the one with the time remaining ("-3:21").
+local function progress_row()
+    for y = H, 1, -1 do if mon.rows[y]:find("%-%d+:%d%d") then return y end end
+    error("no progress bar")
+end
+-- An on-screen keyboard key (a letter with spaces around it, first match from the top).
+local function tap_key(ch, after)
+    for y = 4, H do
+        local x = mon.rows[y]:find(" " .. ch .. " ", 1, true)
+        if x then return tap(x + 1, y, after or 450) end
+    end
+    error("key not on the monitor: " .. ch)
+end
+local function tap_any(list, after)
+    for _, t in ipairs(list) do if find_last(t) then return tap_last(t, after) end end
+    error("none of these on the monitor: " .. table.concat(list, ", "))
 end
 
 caption("Library: every song, sorted by title")
 hold(2500)
 caption("Page through the list")
-tap_text("\31", 1500, 5)
-tap_text("\31", 1500, 5)
+tap_last("\31", 1500)
+tap_last("\31", 1500)
 caption("The A-Z index on the right jumps to a letter")
 tap_index("N", 2000)
 caption("Sort by artist")
-tap_text("Artist", 2200, 3)
-tap_text("Title", 1200, 3)
+tap_last("Artist", 2200)
+tap_last("Title", 1200)
 tap_index("A", 1200)
 
 caption("Tap a song for its action sheet")
-tap_text("Firefly Waltz", 2000)
+tap_last("Deep Dark", 2000)
 caption("Play Now")
-tap_text("Play Now", 6000)
+tap_last("Play Now", 6000)
 
 caption("Add more: Add to Up Next / Play Next")
-tap_text("Beacon", 1000)
-tap_text("Add to Up Next", 1200)
-tap_text("Copper Skies", 1000)
-tap_text("Add to Up Next", 1200)
-tap_text("Elytra", 1000)
-tap_text("Play Next", 1500)
+tap_last("Beacon", 1000)
+tap_last("Add to Up Next", 1200)
+tap_last("Copper Skies", 1000)
+tap_last("Add to Up Next", 1200)
+tap_last("Bamboo Forest Rain", 1000)
+tap_last("Play Next", 1500)
 
 caption("Up Next")
 tap_text("Up Next", 2500)
 caption("Tap a queued song: play now, move to top, remove")
-tap_text("Copper Skies", 2000)
-tap_text("Move to Top", 2000)
+tap_last("Copper Skies", 2000)
+tap_last("Move to Top", 2000)
 
 caption("Pause and resume")
-tap_text("    ||    ", 2500)
-tap_text("    \16    ", 3000)
+tap_play(2500)
+tap_play(3000)
 
 caption("Tap anywhere on the progress bar to seek")
-do
-    local py = bar_row_any() + 3
-    tap(math.floor(W / 2) + 8, py, 3000)
-end
+tap(math.floor(W / 2), progress_row(), 3000)
 
 caption("Next track")
-tap_text("\16\16", 4000)
+tap_last("\16\16", 4000)
 caption("Previous track")
-tap_text("\17\17", 3500)
+tap_last("\17\17", 3500)
 
 caption("Shuffle, repeat and volume")
-tap_text("Shuffle", 1000, bar_row_any())
-tap_text("Repeat", 1000, bar_row_any())
-tap_text("Repeat All", 1000, bar_row_any())
-tap_text("Repeat One", 1000, bar_row_any())
-tap(W - 8, bar_row_any() + 3, 1500)
+tap_last("Shuffle", 1000)
+tap_last("Repeat", 1000)
+tap_last("Repeat All", 1000)
+tap_last("Repeat One", 1000)
+tap(W - 8, progress_row(), 1500)
 
 caption("Search with the on-screen keyboard")
 tap_text("Search", 1500)
-for _, ch in ipairs({ "N", "I", "G", "H", "T" }) do
-    local x, y = find(" " .. ch .. "  ", nil)
-    tap(x + 1, y, 500)
-end
+for _, ch in ipairs({ "N", "I", "G", "H", "T" }) do tap_key(ch, 500) end
 hold(1500)
 caption("Tap a result")
-tap_text("Night Swim", 2000)
-tap_text("Cancel", 1200)
+tap_last("Night Swim", 2000)
+tap_last("Cancel", 1200)
 tap_text("Clear", 1500)
 
 caption("Speakers: every speaker computer, its state, position and volume")
 tap_text("Speakers", 3500)
 
-local function tap_key(ch, after)
-    local x, y = find(" " .. ch .. "  ")
-    tap(x + 1, y, after or 450)
-end
-
 caption("Tap a speaker for its details")
-tap_text("dance-floor", 3500)
+tap_last("dance-floor", 3500)
 caption("Rename it from the monitor: the speaker computer relabels itself")
-tap_text("Rename", 1500)
-for _ = 1, #"dance-floor" do tap_text("\27", 120) end
-tap_text("shift", 500)
+tap_last("Rename", 1500)
+for _ = 1, #"dance-floor" do tap_last("\27", 120) end
+tap_last("shift", 500)
 tap_key("S", 450)
-tap_text("shift", 450)
+tap_last("shift", 450)
 for _, ch in ipairs({ "t", "a", "g", "e" }) do tap_key(ch) end
 hold(800)
-tap_text("Save", 4500)
+tap_last("Save", 4500)
 caption("No GPS here: type the position instead")
-tap_text("All Speakers", 2000)
-tap_text("lobby", 2500)
-tap_text("Unknown - tap to set", 1500)
+tap_any({ "All Speakers", "\171 Back" }, 2000)
+tap_last("lobby", 2500)
+tap_last("Unknown - tap to set", 1500)
 for _, k in ipairs({ "8", "4", " ", "7", "1", " ", "-", "2", "3", "6" }) do
-    if k == " " then tap_text("space", 400)
-    elseif k == "-" then tap_text("    -    ", 400)
+    if k == " " then tap_last("space", 400)
+    elseif k == "-" then tap_any({ "    -    ", "   -   ", "  -  " }, 400)
     else tap_key(k, 400) end
 end
 hold(800)
-tap_text("Save", 3500)
+tap_last("Save", 3500)
 caption("Speakers list with the new name and positions")
-tap_text("All Speakers", 3500)
+tap_any({ "All Speakers", "\171 Back" }, 3500)
 
 caption("Back to the library")
 tap_text("Library", 3000)

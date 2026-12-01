@@ -1,7 +1,7 @@
 -- Jukebox master controller. Install as /startup.lua on an advanced computer with:
 --   * an ender modem (broadcasts to speakers)
 --   * a wired modem network with disk drives + storage chests full of song floppies
---   * an advanced monitor (any size; designed for 8x6)
+--   * an advanced monitor (designed for 6x4; larger ones work too)
 local U = require("master.util")
 local C = require("master.config")
 local K = require("master.keys")

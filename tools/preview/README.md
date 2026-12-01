@@ -1,12 +1,13 @@
 # Monitor UI preview
 
-Records the master's touch UI on a simulated 8x6 advanced monitor (82 x 40 at text scale 1) while a
+Records the master's touch UI on a simulated 6x4 advanced monitor (61 x 26 at text scale 1) while a
 scripted session taps through it, then renders an MP4 so the UI can be reviewed without starting
 Minecraft. It runs the real `dist/jukebox.lua` inside `tests/sim.lua`, with a 32-song library on four
 floppies and three speaker computers.
 
 ```sh
-lua5.2 tools/preview/record.lua build/preview/frames.txt
+lua5.2 tools/preview/record.lua build/preview/frames.txt          # 6x4: 61 x 26
+lua5.2 tools/preview/record.lua build/preview/frames.txt 82 40    # 8x6, or any size in characters
 python3 tools/preview/render.py build/preview/frames.txt build/preview/monitor-ui.mp4
 ```
 

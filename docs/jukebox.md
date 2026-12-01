@@ -13,7 +13,7 @@ join in sync, and only your master can make them play anything.
   └──────┬───────┘                                                   └────────────┘
          │ wired modem network
    ┌─────┴──────┬───────────┬──────────────┐
-   │ 8x6 adv.   │ drive_0   │ drive_1      │ chest(s) full of song floppies (jb-001, jb-002, ...)
+   │ 6x4 adv.   │ drive_0   │ drive_1      │ chest(s) full of song floppies (jb-001, jb-002, ...)
    │ monitor    │ (playing) │ (next song)  │ floppies are swapped in and out automatically
 ```
 
@@ -28,7 +28,7 @@ wired modem network can push a floppy into a disk drive on the same network and 
 | --- | --- |
 | Advanced computer | Runs `jukebox.lua` as `startup.lua`. |
 | Ender modem | On any side. Broadcasts to speakers anywhere, any dimension. |
-| Advanced monitor, 8 wide x 6 tall | Touch UI. Any size works; 8x6 at text scale 1 gives about 82x40 characters. |
+| Advanced monitor, 6 wide x 4 tall | Touch UI, designed for 6x4 (61x26 characters at text scale 1). Bigger works too: 8x6 (82x40) gets roomier rows. Below about 5x3 a cramped one-line layout is used. |
 | Wired modems + networking cable | Connect the computer, the disk drives and the storage chest(s) into one network. Right-click each wired modem so it turns red ("connected"). |
 | 2 or 3 disk drives | On the wired network (not directly touching the computer). One plays, one preloads the next song's floppy, a third helps with imports/scans. 1 works but songs on another floppy then take a moment to load. |
 | Chest(s) | On the wired network. Holds the song floppies (a double chest holds 54, enough for ~2,800 songs). Add a few empty floppies: the master labels them as it needs new ones for uploads. |
