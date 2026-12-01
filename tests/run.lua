@@ -486,6 +486,10 @@ print("\n[integration] speakers stay on the master's timeline through lag spikes
 dofile("tests/server_timing.lua")({ check = check, Sim = Sim, master_src = master_src, speaker_src = speaker_baked,
     ref_decoder = ref_decoder, rand_bytes = rand_bytes })
 
+print("\n[integration] speakers whose chunk just loaded sound in step to players")
+dofile("tests/chunk_load.lua")({ check = check, Sim = Sim, master_src = master_src, speaker_src = speaker_baked,
+    ref_decoder = ref_decoder, rand_bytes = rand_bytes })
+
 ---------------------------------------------------------------------------
 print("\n[integration] uploads: drop .dfpwm files and the master files them away")
 local function handle(name, data)

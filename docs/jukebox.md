@@ -268,6 +268,16 @@ When that happens the speaker drops what it is behind by from its next chunk. Sp
 playing through a lag spike line back up within a couple of seconds, and a speaker that joins later
 plays in step with them without a pause and resume.
 
+Two more things can leave a speaker that just loaded behind, and the server can't see either. The
+player's client may still be loading the chunk when the speaker's first audio reaches it, so the
+sound starts late and stays that far behind. Or the server may be busy loading the chunk, so the
+speaker computer handles its first chunk late and starts with only a sliver of it. The client plays
+the sliver, runs out before the next audio arrives, and Minecraft holds that audio back until the
+audio after it, about half a second late. So a speaker never starts with less than 300 ms of audio
+(it waits for the next chunk instead), and a speaker that joined mid-song restarts its sound once,
+5 seconds after it starts. You may hear that speaker drop out for about a tenth of a second when it
+does; it is the same fix as a pause and resume, applied to that speaker alone.
+
 **Security.** Every message is signed with HMAC-SHA256 using a key only your master and speakers
 know. Speakers drop anything with a bad signature, an old sequence number, or a timestamp more than
 15 seconds off, so other players can't inject audio, replay recorded traffic, or push code. The

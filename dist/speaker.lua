@@ -734,11 +734,14 @@ local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
 local display = require("speaker.display")
 
-local BUILD = "3ce03c10"   -- replaced by the build script with a hash of this file
+local BUILD = "ab6580a0"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
 local KEY_PATH = "/.jukebox/key"
 local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
 local LAG_TOL_MS = 20               -- how far one speaker's audio may sit off the master's timeline
+local MIN_START_MS = 300            -- shortest audio a speaker starts a sound with (see prepare)
+local REANCHOR_MS = 5000            -- a speaker that joined mid-song restarts its sound this long after
+local QUIET_MS = 100                -- time a speaker stop needs to reach the server before audio follows
 local HELLO_EVERY = 5               -- seconds between presence announcements
 local MASTER_TIMEOUT_MS = 15000
 
@@ -868,6 +871,9 @@ local queue = {}            -- decoded chunks waiting to be pushed: {pcm, play_a
 local expected_end = nil    -- epoch ms at which the audio we've pushed so far finishes playing
 local decoder, dec_stream, dec_idx = nil, nil, nil
 local wait_timer = nil
+local started_once = false  -- has this computer started playing since it booted?
+local reanchor_at = nil     -- when to restart the sound once, after joining mid-song (epoch ms)
+local quiet_until = 0       -- no new sound before this (a stop is on its way to the server)
 local gain = 1
 local info = {}
 local master_seen = 0
@@ -916,18 +922,42 @@ local function schedule(at)
 end
 
 -- Decide when/how the head chunk starts. Returns "ok", "drop" or "wait".
-local function prepare(c, now)
+local prepare
+function prepare(c, now)
     if expected_end == nil then
         -- Starting from silence: wait for the chunk's slot, then skip whatever we're late by.
+        if now < quiet_until then schedule(quiet_until); return "wait" end
         if c.play_at > now + 25 then schedule(c.play_at); return "wait" end
         local late = now - c.play_at
-        if late >= c.dur - 20 then return "drop" end
         -- Line up to the sample: trim what we're late by, or lead with a moment of silence when the
         -- slot is a little ahead (a song chained after another can start mid-tick).
         local n = floor(late * proto.SAMPLES_PER_MS + 0.5)
+        -- Never start a sound with a sliver of audio: the tail of a song, or a chunk this computer
+        -- handled late because the server was busy. The server only sends the next chunk on its next
+        -- tick, and the players' clients would play the sliver and run dry before it reaches them;
+        -- Minecraft holds audio that arrives just after a sound ends until the audio after it, half a
+        -- second late, for good. Wait for the next chunk instead.
+        if #c.pcm - n < MIN_START_MS * proto.SAMPLES_PER_MS then return "drop" end
         if n > 0 then c.pcm = trim(c.pcm, n) elseif n < 0 then c.pcm = pad(c.pcm, -n) end
         c.dur = #c.pcm / proto.SAMPLES_PER_MS
         c.start_at = now
+        -- A speaker that joins mid-song (just installed, or its chunk just loaded) starts playing while
+        -- the player nearby may still be loading that chunk. Their client then starts the sound late
+        -- and keeps playing it that far behind, which the server can't see. Restart the sound once, a
+        -- few seconds in, the way a pause and resume does for everyone.
+        if not started_once then
+            started_once = true
+            if c.idx and c.idx > 0 then reanchor_at = now + REANCHOR_MS end
+        end
+    elseif reanchor_at and c.play_at >= reanchor_at then
+        -- Time to restart (see above): at this chunk's slot, when everything before it has been sent,
+        -- stop the speakers and start again from silence once the stop has gone through.
+        if now < c.play_at then schedule(c.play_at); return "wait" end
+        reanchor_at = nil
+        for _, s in ipairs(speakers) do pcall(s.p.stop); reset_tracking(s) end
+        expected_end = nil
+        quiet_until = now + QUIET_MS
+        return prepare(c, now)
     else
         local drift = expected_end - c.play_at
         if drift > TOL_MS then
