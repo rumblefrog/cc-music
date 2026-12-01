@@ -835,17 +835,15 @@ end
 -- Now-playing bar
 ---------------------------------------------------------------------------
 -- The play / pause glyph, centred in a button w cells wide (w odd). "||" takes two cells, so in an
--- odd-width button it sits half a cell left of centre. Pause is drawn instead as two teletext bars
--- in the right half of the cell left of the middle and the left half of the cell right of it, which
--- is symmetric to the pixel. Play is the one-cell triangle in the middle cell.
+-- odd-width button it sits half a cell left of centre. Pause is "| |" instead: three cells with the
+-- bars in the cells either side of the middle one, so it is centred like the one-cell play triangle
+-- and keeps the font's thin stroke.
 local function transport_glyph(x, y, w, playing, fg, bg)
     local mid = x + math.floor((w - 1) / 2)
     if playing then
-        cv:sub(mid - 1, y, 2 + 8, fg, bg) -- top and middle right: bars as tall as the triangle
-        cv:cell(mid, y, " ", fg, bg)
-        cv:sub(mid + 1, y, 1 + 4, fg, bg) -- top and middle left
+        cv:text(mid - 1, y, "| |", fg, bg)
     else
-        cv:cell(mid, y, "\16", fg, bg)
+        cv:text(mid, y, "\16", fg, bg)
     end
 end
 

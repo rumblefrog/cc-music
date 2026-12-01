@@ -221,12 +221,11 @@ local function tap_last(text, after)
     assert(x, "not on the monitor: " .. text .. "\n" .. table.concat(mon.rows, "\n"))
     tap(x + math.floor((#text - 1) / 2), y, after)
 end
--- The play / pause button, in the bottom rows: the two teletext pause bars either side of a blank
--- cell, or a lone play triangle. Taps the middle cell.
+-- The play / pause button, in the bottom rows: "| |" or a lone play triangle. Taps the middle cell.
 local function tap_play(after)
     for y = H, H - 8, -1 do
         local row = mon.rows[y]
-        local x = row:find("\138 \133", 1, true) or row:find("[^\16]\16[^\16]")
+        local x = row:find("| |", 1, true) or row:find("[^\16]\16[^\16]")
         if x then return tap(x + 1, y, after) end
     end
     error("no play button\n" .. table.concat(mon.rows, "\n"))
