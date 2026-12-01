@@ -181,6 +181,7 @@ before you upload it.
     --search-prefix P  how plain text is searched (default ytsearch1:)
     --drop-bytes N     upload limit per drop folder in bytes, exclusive (default 15900000)
     --drop-files N     files per drop folder (default 32)
+-j, --jobs N           songs downloaded and converted at the same time (default 4)
 -q, --quiet            less output
 ```
 
@@ -195,6 +196,22 @@ Extra arguments can be passed through to the downloaders:
 YTDLP_ARGS="--cookies-from-browser firefox" ./ccm-convert.sh URL   # age-restricted videos
 SPOTDL_ARGS="--client-id ID --client-secret SECRET" ./ccm-convert.sh SPOTIFY_URL
 ```
+
+## Speed
+
+Songs are downloaded and converted 4 at a time by default, so a 100-song
+playlist finishes several times faster than one song at a time. The script
+first lists the playlist (`==> yt-dlp: listing ...`), then works through the
+songs, printing each one as it is filed: `[12/104] + Artist - Title`. They
+finish in whatever order they're done, not in playlist order. Spotify
+playlists go the same way: spotdl downloads 4 at a time and the conversions
+run in parallel.
+
+Use `-j N` to change it: `-j 8` on a fast connection and a machine with cores
+to spare, or `-j 1` to do one song at a time like before. Much more than 8
+mostly makes YouTube slow you down. However many run at once, the drop
+folders come out the same: no more than 32 files and 15,900,000 bytes each,
+numbered without gaps, and a song only goes in once.
 
 ## Limits and tips
 
@@ -215,6 +232,7 @@ SPOTDL_ARGS="--client-id ID --client-secret SECRET" ./ccm-convert.sh SPOTIFY_URL
 
 `./test.sh` runs offline: it replaces yt-dlp and spotdl with small stand-ins
 that generate tones, then checks downloading, metadata cleanup, file names
-(including hyphens), skipping songs already converted, and the drop folder
-limits. It needs only ffmpeg and jq.
+(including hyphens), skipping songs already converted, the drop folder
+limits, and that `--jobs` really runs downloads in parallel without breaking
+those limits. It needs only ffmpeg and jq.
 
