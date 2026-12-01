@@ -9,6 +9,8 @@ disabled).
   joiners sync in.
 - Signed broadcasts: only your master can make your speakers play.
 - Thousands of songs: floppies are swapped automatically between chests and disk drives.
+- Adding songs is drag and drop: convert with `tools/convert/ccm-convert.sh`, drop the files on the
+  master, and it puts them on floppies (labelling empty ones from the chest) and skips duplicates.
 - Two files to upload: `jukebox.lua` (master) and `speaker.lua` (speakers, updated over the air
   after that).
 
@@ -16,7 +18,7 @@ Docs:
 
 - [docs/jukebox.md](docs/jukebox.md): build, install, use, and how it works
 - [docs/upload.md](docs/upload.md): getting songs onto the server without HTTP
-- [tools/convert/README.md](tools/convert/README.md): YouTube/Spotify/local files to DFPWM
+- [tools/convert/README.md](tools/convert/README.md): YouTube/Spotify/local files to DFPWM, ready to drop
 
 Quick start:
 

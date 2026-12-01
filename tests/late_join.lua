@@ -23,14 +23,10 @@ return function(t)
         { id = "three", bytes = 16001, title = "Three" },  -- 2666.83 ms, starts mid-tick
     }
     local disk = sim:new_disk("jb-001")
-    local man = {}
     for i, s in ipairs(songs) do
         s.data = t.rand_bytes(s.bytes, 500 + i)
         disk.fs.files[s.id .. ".dfpwm"] = s.data
-        man[#man + 1] = ('{"id":"%s","file":"%s.dfpwm","title":"%s","artist":"","album":"","bytes":%d,"disk":1}')
-            :format(s.id, s.id, s.title, s.bytes)
     end
-    disk.fs.files["songs.json"] = "[" .. table.concat(man, ",") .. "]"
     local chest = sim:make_chest("minecraft:chest_0", 27)
     chest.slots[1] = disk
     sim:make_drive("drive_0")

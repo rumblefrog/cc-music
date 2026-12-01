@@ -65,11 +65,12 @@ local function run()
         rescan = function(full) Ch.request({ kind = "scan", full = full }) end,
         installer = function() return Inst.make(SPEAKER.source, secret) end,
         gps_disk = function() return Inst.make_gps() end,
+        upload = function() I.kick() end,
     }
     A.actions, Con.actions = actions, actions
 
     local mon, mon_name = find_monitor(cfg)
-    local tasks = { P.task, N.task, Ch.task, I.task }
+    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task }
     if mon then
         A.init(cfg, mon, mon_name)
         Con.monitor_name = mon_name
