@@ -574,14 +574,14 @@ local function big_title(b, x, y, w, s, fg, now)
     local function px(i, r)
         if looping then i = (i - 1) % period + 1 end
         local col = cols[i]
-        return col and floor(col / 2 ^ r) % 2 == 1
+        return r >= 0 and col and floor(col / 2 ^ r) % 2 == 1
     end
     for cy = 0, 2 do
         for cx = 0, w - 1 do
             local l, rt = off + cx * 2 + 1, off + cx * 2 + 2
             local bits = 0
             for k = 0, 2 do
-                local r = cy * 3 + k
+                local r = cy * 3 + k - 1 -- one sub-pixel row of padding above the letters
                 if px(l, r) then bits = bits + 2 ^ (k * 2) end
                 if px(rt, r) then bits = bits + 2 ^ (k * 2 + 1) end
             end
@@ -653,7 +653,8 @@ end
 local function draw_big(b, now)
     local title, sub, sub_fg, playing = content()
     local w, h = b.w, b.h
-    local x, cw = 2, w - 2
+    local pad = 2   -- cells of padding left and right
+    local x, cw = 1 + pad, w - 2 * pad
     -- 5 rows: title (3), the line under it, progress. Spare rows go above, between and below.
     local extra = h - 5
     local gap = extra >= 1 and 1 or 0
@@ -733,7 +734,7 @@ local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
 local display = require("speaker.display")
 
-local BUILD = "eb2e66dd"   -- replaced by the build script with a hash of this file
+local BUILD = "9c64bd55"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
 local KEY_PATH = "/.jukebox/key"
 local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
