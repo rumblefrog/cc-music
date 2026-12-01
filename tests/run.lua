@@ -356,7 +356,7 @@ local function side_count(label)
         if n then return tonumber(n) end
     end
 end
-local PLAY, PAUSE = "    \16    ", "   | |   " -- pause is "| |" (see transport_glyph)
+local PLAY, PAUSE = "    \16    ", "    ||    "
 
 check(sim:run_until(function() return mon_has("4 songs on 3 floppies") end, 20000), "master scanned 3 floppies, 4 songs",
     master.crash or table.concat(mon.rows, "\n"):sub(1, 400))
@@ -737,7 +737,7 @@ do
     tap("Search")
     check(has("All Songs") and has("Song 01"), "6x4: search shows results under the keyboard")
     tap("Library"); tap("Song 08"); tap("Play Now")
-    check(sim3:run_until(function() return has(" | | ") end, 3000), "6x4: play from the action sheet; bar shows pause")
+    check(sim3:run_until(function() return has("||") end, 3000), "6x4: play from the action sheet; bar shows pause")
     check(has("Shuffle") and has("Repeat") and has(" + "), "6x4: shuffle, repeat and volume in the bar")
     check(m3.alive and not m3.crash, "6x4: no crash", m3.crash)
 end
