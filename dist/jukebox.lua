@@ -4219,6 +4219,31 @@ end
 ---------------------------------------------------------------------------
 -- Now-playing bar
 ---------------------------------------------------------------------------
+-- The play / pause button: a pill with its glyph, in a slot w cells wide and h tall (w even).
+-- A glyph can only sit on a cell, so its centre is where the font puts it: the one-cell play
+-- triangle centres on the middle of a cell, the two-cell "||" on the line between two cells. The
+-- pill follows the glyph. Paused, it is the w - 1 cells from the slot's left edge, centred on the
+-- triangle. Playing, it is w - 1 cells wide again but starts and ends half a cell in (teletext
+-- half-cells), so it is centred on "||" and on the slot. `under` is the colour behind the slot.
+local function transport_button(x, y, w, h, playing, fg, bg, under)
+    local gy = y + math.floor((h - 1) / 2)
+    if playing then
+        cv:fill(x + 1, y, w - 2, h, bg)
+        for i = 0, h - 1 do
+            local top, bottom = h > 1 and i == 0, h > 1 and i == h - 1
+            -- the right column of the first cell and the left column of the last, rounded at the
+            -- corners like Canvas:pill
+            cv:sub(x, y + i, 2 + 8 + 32 - (top and 2 or 0) - (bottom and 32 or 0), bg, under)
+            cv:sub(x + w - 1, y + i, 1 + 4 + 16 - (top and 1 or 0) - (bottom and 16 or 0), bg, under)
+        end
+        cv:text(x + math.floor(w / 2) - 1, gy, "||", fg, bg)
+    else
+        cv:fill(x + w - 1, y, 1, h, under)
+        cv:pill(x, y, w - 1, h, bg, under)
+        cv:text(x + math.floor(w / 2) - 1, gy, "\16", fg, bg)
+    end
+end
+
 local function draw_bar(lay)
     local y = lay.bar
     local w = lay.w
@@ -4249,7 +4274,7 @@ local function draw_bar(lay)
         track(bx, y + 1, bw, dur > 0 and pos / dur or 0, T.text, T.faint, seek)
         local btn = {
             { "\17\17", function() P.cmd("prev") end },
-            { playing and "||" or "\16", function() P.cmd("toggle") end, true },
+            { "", function() P.cmd("toggle") end, true, 4 }, -- play / pause, drawn below
             { "\16\16", function() P.cmd("next") end },
             { "Shuffle", P.toggle_shuffle, P.shuffle },
             { ({ off = "Repeat", all = "Rep all", one = "Rep one" })[P.repeat_mode], P.cycle_repeat, P.repeat_mode ~= "off" },
@@ -4258,9 +4283,14 @@ local function draw_bar(lay)
         }
         local x = 2
         for _, b in ipairs(btn) do
-            local bw2 = #b[1] + 2
+            local bw2 = b[4] or (#b[1] + 2)
             local hot = b[3]
-            cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
+            if b[4] then
+                transport_button(x, y + 2, bw2, 1, playing, T.bg, T.text, T.side)
+                cv:region(x, y + 2, bw2, 1, b[2])
+            else
+                cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
+            end
             x = x + bw2 + 1
         end
         return
@@ -4281,12 +4311,11 @@ local function draw_bar(lay)
         chip(y + 3, ({ off = "Repeat", all = "Repeat All", one = "Repeat One" })[P.repeat_mode],
             P.repeat_mode ~= "off", P.cycle_repeat)
 
-        local pw = 7
+        local pw = 8
         local nx = tgx - 2 - 5             -- next button (5 wide)
         local px = nx - 1 - pw             -- play / pause pill
         local vx0 = px - 1 - 5             -- previous button
-        cv:pill(px, y + 1, pw, 3, T.text, T.side)
-        cv:center(px, y + 2, pw, playing and "||" or "\16", T.bg, T.text)
+        transport_button(px, y + 1, pw, 3, playing, T.bg, T.text, T.side)
         cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
         cv:center(vx0, y + 2, 5, "\17\17", T.text, T.side)
         cv:region(vx0, y + 1, 5, 3, function() P.cmd("prev") end)
@@ -4320,17 +4349,16 @@ local function draw_bar(lay)
     local art_x = 3
     tile(art_x, y + 1, 6, 4, s and art_colour(s) or T.raised, T.side, "\14")
     local cx = math.floor(w / 2) + 1
-    local prev_x = cx - 4 - 9
+    local prev_x = cx - 5 - 9
     local tx = art_x + 8
     local tw = prev_x - tx - 2
     cv:text(tx, y + 2, cut(title, tw), s and T.text or T.dim, T.side)
     cv:text(tx, y + 3, cut(sub, tw), T.dim, T.side)
 
     -- Transport: previous, play/pause, next
-    local pw = 9
+    local pw = 10
     local px = cx - math.floor(pw / 2)
-    cv:pill(px, y + 1, pw, 3, T.text, T.side)
-    cv:center(px, y + 2, pw, playing and "||" or "\16", T.bg, T.text)
+    transport_button(px, y + 1, pw, 3, playing, T.bg, T.text, T.side)
     cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
     cv:center(px - 9, y + 2, 7, "\17\17", T.text, T.side)
     cv:region(px - 9, y + 1, 7, 3, function() P.cmd("prev") end)

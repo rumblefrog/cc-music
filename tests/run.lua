@@ -356,7 +356,7 @@ local function side_count(label)
         if n then return tonumber(n) end
     end
 end
-local PLAY, PAUSE = "    \16    ", "    ||    "
+local PLAY, PAUSE = "    \16    ", "   ||   "
 
 check(sim:run_until(function() return mon_has("4 songs on 3 floppies") end, 20000), "master scanned 3 floppies, 4 songs",
     master.crash or table.concat(mon.rows, "\n"):sub(1, 400))
@@ -563,7 +563,7 @@ touch_text("Echo Ending"); touch_text("Play Now")
 check(sim:run_until(function() return mon_has(PAUSE) end, 5000), "play from imported floppy")
 sim:run_for(800)
 local before = #sp1[1].timeline
-touch_text(PAUSE, 4)
+touch_text(PAUSE, 3)
 sim:run_for(2500)
 local stopped = false
 for i = before + 1, #sp1[1].timeline do if sp1[1].timeline[i].stop then stopped = true end end
