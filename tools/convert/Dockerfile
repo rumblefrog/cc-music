@@ -3,6 +3,7 @@
 #
 #   docker build -t cc-music-convert tools/convert
 #   docker run --rm -it -v "$PWD:/work" cc-music-convert "daft punk one more time"
+#   docker run --rm -it -v "$PWD:/work" cc-music-convert      # interactive prompt
 #
 # Songs land in ./upload/drop-NNN/ on the host, owned by whoever owns the
 # mounted folder (see entrypoint.sh). Published as ghcr.io/rumblefrog/cc-music-convert.
@@ -35,5 +36,5 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/ccm-entrypoint
 # writable by any user, since the converter runs as the host user.
 ENV HOME=/tmp/home LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
+# With no arguments (and -it) the converter starts its interactive prompt.
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/ccm-entrypoint"]
-CMD ["--help"]
