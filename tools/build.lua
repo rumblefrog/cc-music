@@ -98,7 +98,12 @@ end
 local shared = { mod("shared.sha256"), mod("shared.proto"), mod("shared.dfpwm") }
 
 -- Speaker -------------------------------------------------------------------
-local speaker = bundle("Jukebox speaker", shared, read("src/speaker/main.lua"))
+-- The speaker also drives now-playing displays (speaker.display), which use the big font.
+local speaker_modules = {}
+for _, m in ipairs(shared) do speaker_modules[#speaker_modules + 1] = m end
+speaker_modules[#speaker_modules + 1] = mod("shared.bigfont")
+speaker_modules[#speaker_modules + 1] = mod("speaker.display")
+local speaker = bundle("Jukebox speaker", speaker_modules, read("src/speaker/main.lua"))
 local build_id = sha.hex(sha.sha256(speaker)):sub(1, 8)
 speaker = replace_once(speaker, "@@SPEAKER_BUILD@@", build_id)
 
@@ -108,7 +113,7 @@ for _, m in ipairs(shared) do master_modules[#master_modules + 1] = m end
 for _, name in ipairs({
     "master.util", "master.config", "master.keys", "master.library", "master.changer", "master.net",
     "master.shuffle", "master.player", "master.ingest", "master.installer", "master.commands", "master.console",
-    "master.ui.canvas", "master.ui.bigfont", "master.ui.app",
+    "master.ui.canvas", "shared.bigfont", "master.ui.app",
 }) do master_modules[#master_modules + 1] = mod(name) end
 master_modules[#master_modules + 1] = { "speaker_source",
     "return { build = " .. ("%q"):format(build_id) .. ", source = " .. long_string(speaker) .. " }" }

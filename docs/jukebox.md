@@ -2,7 +2,8 @@
 
 One **master** computer with a touch monitor streams music to any number of **speaker** computers
 over ender modems. Every speaker plays the same sample at the same moment, speakers that load late
-join in sync, and only your master can make them play anything.
+join in sync, and only your master can make them play anything. **Display** computers show the song
+that's playing on a strip of monitors, for signs around the base.
 
 ```
                     ender modem (signed broadcast, 1 s chunks, each with a play time)
@@ -43,6 +44,20 @@ the master treats every inventory it sees as floppy storage.
 | Computer (basic is fine) | Runs `speaker.lua` as `startup.lua`. |
 | Ender modem | Any side. |
 | One or more speakers | Touching the computer. Every attached speaker plays. |
+
+**Each now-playing display**
+
+| Block | Notes |
+| --- | --- |
+| Computer (basic is fine) | Runs the same `speaker.lua` as `startup.lua`. With a monitor and no speaker, it's a display. |
+| Ender modem | Any side. |
+| Advanced monitor strip | Touching the computer (or on a wired modem network with it). Any width, 1 block tall: 3 wide or more gets the big title; 2 wide uses plain text. Taller monitors work too. Several monitors on one computer all show it. |
+
+A display shows the title in large letters (scrolling when it doesn't fit), the artist, and the
+elapsed time with a progress bar. When nothing plays it shows the jukebox's name (`title` in the
+master's config) and "Nothing playing"; when it can't hear the master it says it's waiting. It picks
+the text scale itself, has no controls, and ignores touches, so it can go anywhere. A speaker
+computer with a monitor attached shows the same display while it plays.
 
 ## Build the files (once, on your PC)
 
@@ -88,6 +103,9 @@ Keyed builds only ever come from `lua tools/build.lua` on your own PC.
      itself and starts playing. Carry a disk drive with you and you never type anything. The floppy
      holds the key, so don't leave it lying around.
 3. Speakers show up on the *Speakers* tab within 5 seconds. Nothing is configured per speaker.
+4. **Displays** install exactly like speakers: the same `speaker.lua`, or the same installer floppy
+   (which labels them `display-<id>`). They show up on the *Speakers* tab too, marked *display*, so
+   you can rename, update or forget them there.
 
 **Updating later:** drag a new `jukebox.lua` onto the master's screen while it runs; it replaces
 itself and reboots. Speakers whose version differs from the one built into the master are updated
@@ -133,7 +151,7 @@ uploads.
 - **Search:** on-screen keyboard; matches title and artist.
 - **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
   *Clear* act on the queue; *Autoplay* keeps playing when the queue runs out (see below).
-- **Speakers:** every speaker that has checked in, online or not, with volume and mute, plus
+- **Speakers:** every speaker and display that has checked in, online or not, with volume and mute, plus
   *Resync*, *Update* (all), *Installer* (floppy) and *GPS disk*. Tap a speaker for its own screen:
   location, distance to the master, last check-in and software build, with *Rename*, *Mute*,
   *Update* and *Forget*. Tap *Location* to type a position by hand.
@@ -249,6 +267,13 @@ floppy into another drive.
 **Speakers are simple.** One file, no config. They decode DFPWM themselves (a 6 KB/s stream instead
 of 48,000 numbers a second) using a decoder that produces output identical to `cc.audio.dfpwm`.
 
+**Displays.** The master broadcasts a signed status message (title, artist, play state, position and
+length) every 5 seconds and within a moment of any change (new song, pause, seek). A display counts
+the time forward from the position in the last message, so the clock and bar move smoothly between
+messages. It skips the audio stream entirely (no signature checks on 6 KB/s it won't play), so a
+display costs the server very little. Long titles scroll on a timer that starts when the song
+started, which keeps every display on the server scrolling in step.
+
 ## Server-specific things to know
 
 - **Chunk loading.** A computer only runs while its chunk is loaded. Force-load the master, its
@@ -274,8 +299,8 @@ of 48,000 numbers a second) using a decoder that produces output identical to `c
 ## Development
 
 ```
-src/shared/   sha256 + HMAC, wire protocol            (used by both)
-src/speaker/  speaker program
+src/shared/   sha256 + HMAC, wire protocol, DFPWM, big font   (used by both)
+src/speaker/  speaker program, and the now-playing display it draws on attached monitors
 src/master/   util, config, keys, library, changer, net, shuffle, player, ingest, installer, commands, console, ui/
 tools/build.lua   bundler: src/ -> dist/ (+ build/ with your key)
 tests/sim.lua     a small CC:Tweaked world simulator (computers, timers, modems, speakers,

@@ -32,3 +32,17 @@ python3 tools/preview/shots.py build/preview/frames-8x6.txt docs/screenshots/8x6
 ```
 
 Monitor sizes in characters at text scale 1: 6x4 is 61 x 26, 7x5 is 71 x 33, 8x6 is 82 x 40.
+
+## Now-playing displays
+
+`display.lua` records display computers with 8x1, 6x1, 4x1, 3x1 and 2x1 monitor strips while the
+master starts up, plays, pauses, plays a long title and stops. `display.py` renders the monitors to
+scale (a block is the same size whatever the text scale), as an MP4 and, given a folder, the README
+screenshots:
+
+```sh
+lua5.2 tools/preview/display.lua build/preview/display-frames.txt
+python3 tools/preview/display.py build/preview/display-frames.txt build/preview/display.mp4 docs/screenshots/display
+```
+
+Change the monitor sizes in `SIZES` at the top of `display.lua`.

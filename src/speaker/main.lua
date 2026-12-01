@@ -1,12 +1,15 @@
--- Jukebox speaker client.
+-- Jukebox speaker client, which is also the now-playing display.
 --
 -- Install as /startup.lua on any computer with an ender (or wireless) modem and one or more speakers.
 -- It listens for signed audio from the master, decodes it and plays it at the exact time the master
 -- asked for, so every speaker on the network stays in sync, including ones that boot mid-song.
+-- Any monitors attached show the song that is playing and a progress bar (see speaker/display.lua),
+-- so a computer with a monitor and no speakers is a display.
 -- The master can push a new version of this file over the air (signed), so it rarely needs touching.
 
 local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
+local display = require("speaker.display")
 
 local BUILD = "@@SPEAKER_BUILD@@"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
@@ -130,6 +133,7 @@ local function find_peripherals()
     for _, name in ipairs(peripheral.getNames()) do
         if peripheral.hasType(name, "speaker") then speakers[#speakers + 1] = { name = name, p = peripheral.wrap(name) } end
     end
+    display.attach()
 end
 
 ---------------------------------------------------------------------------
@@ -145,6 +149,7 @@ local master_seen = 0
 local master_guard = proto.new_guard()
 local last_error = nil
 local dirty = true
+local redraw_display = true
 
 local function stop_all()
     for _, s in ipairs(speakers) do pcall(s.p.stop) end
@@ -254,7 +259,7 @@ local function send_hello()
     my_seq = my_seq + 1
     local label = os.getComputerLabel() or ("speaker-" .. my_id)
     modem.transmit(ctx.channel, ctx.channel, proto.encode(ctx,
-        { proto.HELLO, my_sess, my_seq, epoch(), my_id, BUILD, status(), #speakers, my_pos }, label))
+        { proto.HELLO, my_sess, my_seq, epoch(), my_id, BUILD, status(), #speakers, my_pos, #display.monitors }, label))
 end
 
 local function self_path()
@@ -270,6 +275,8 @@ local function handle(msg)
     if not f then return end
     local kind = f[1]
     if kind == proto.HELLO then return end -- other speakers
+    -- A display with no speakers has no use for audio: skip the signature check it would cost.
+    if kind == proto.AUDIO and #speakers == 0 then return end
     if not proto.fresh(master_guard, f, epoch()) then return end
     if (kind == proto.UPDATE or kind == proto.CMD) and f[5] ~= "*" and tonumber(f[5]) ~= my_id then return end
     if not proto.verify(ctx, msg) then return end
@@ -297,6 +304,9 @@ local function handle(msg)
         if ok and type(t) == "table" then
             info = t
             gain = (t.gains and t.gains[my_id]) or 1
+            display.set_info(t, f.t)
+            display.set_online(true)
+            redraw_display = true
             dirty = true
         end
     elseif kind == proto.CMD then
@@ -339,7 +349,11 @@ local function draw()
     print("Label:    " .. (os.getComputerLabel() or "-"))
     print("Position: " .. (my_pos ~= "" and my_pos:gsub(",", " ") or "unknown (no GPS)"))
     print("Modem:    " .. (modem_name or "MISSING (attach an ender modem)"))
-    print("Speakers: " .. #speakers .. (#speakers == 0 and "  (attach a speaker)" or ""))
+    local nmon = #display.monitors
+    print("Speakers: " .. #speakers .. ((#speakers == 0 and nmon == 0) and "  (attach a speaker)" or ""))
+    if nmon > 0 then
+        print("Display:  " .. nmon .. " monitor" .. (nmon == 1 and "" or "s") .. (#speakers == 0 and " (display only)" or ""))
+    end
     print("Channel:  " .. ctx.channel)
     local online = master_seen > 0 and epoch() - master_seen < MASTER_TIMEOUT_MS
     print("Master:   " .. (online and "online" or "waiting..."))
@@ -366,9 +380,20 @@ locate()
 send_hello()
 local hello_timer = os.startTimer(HELLO_EVERY + math.random())
 local redraw_timer = os.startTimer(1)
+local display_timer = nil
+
+local function draw_display()
+    redraw_display = false
+    local now = epoch()
+    display.set_online(master_seen > 0 and now - master_seen < MASTER_TIMEOUT_MS)
+    local ok, wait = pcall(display.draw, now)
+    if not ok then last_error = tostring(wait); dirty = true; wait = 1 end
+    display_timer = wait and os.startTimer(wait) or nil
+end
 
 while true do
     if dirty then draw() end
+    if redraw_display then draw_display() end
     local ev = { os.pullEventRaw() }
     local name = ev[1]
     if name == "modem_message" then
@@ -388,11 +413,18 @@ while true do
         elseif ev[2] == redraw_timer then
             dirty = true
             redraw_timer = os.startTimer(2)
+        elseif ev[2] == display_timer then
+            display_timer = nil
+            redraw_display = true
         end
     elseif name == "peripheral" or name == "peripheral_detach" then
         find_peripherals()
         stop_all()
         send_hello()
+        redraw_display = true
+    elseif name == "monitor_resize" then
+        display.resized(ev[2])
+        redraw_display = true
     elseif name == "terminate" then
         stop_all()
         term.setCursorPos(1, 1)

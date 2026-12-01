@@ -71,9 +71,11 @@ jobs:
           These are the generic builds **without a key**, safe to share:
 
           - `jukebox.lua`: the master. On a master that already ran, it keeps its existing key, so
-            this is a drop-in update. On a fresh master it makes a new key (press `K` to show it).
-          - `speaker.lua`: a speaker. It asks for the key on first boot. Easier: use an installer
-            floppy from the master (`I`). Existing speakers update over the air; you don't need this file for them.
+            this is a drop-in update. On a fresh master it makes a new key (type `key` to show it).
+          - `speaker.lua`: a speaker, or a now-playing display (a computer with a monitor strip and no
+            speaker). It asks for the key on first boot. Easier: use an installer floppy from the
+            master (type `installer`). Existing speakers and displays update over the air; you don't
+            need this file for them.
 
           Want the key baked in so new speakers need no setup? Run `lua tools/build.lua` locally and
           upload `build/jukebox.lua` and `build/speaker.lua` instead (see docs/jukebox.md).

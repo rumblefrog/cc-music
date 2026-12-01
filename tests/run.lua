@@ -787,6 +787,109 @@ do
     check(m3.alive and not m3.crash, "master still running", m3.crash)
 end
 
+print("\n[integration] now-playing displays")
+do
+    local sim4 = Sim.new()
+    local disk = sim4:new_disk("jb-001"); disk.id = 401
+    local long_title = "The Long Way Home Through the Bamboo Forest"
+    disk.fs.files["Ann Artist__Short One.dfpwm"] = ("\170"):rep(6000 * 20)
+    disk.fs.files["Kaito Mori__" .. long_title .. ".dfpwm"] = ("\170"):rep(6000 * 30)
+    local ch = sim4:make_chest("minecraft:chest_0", 27); ch.slots[1] = disk
+    sim4:make_drive("drive_0")
+    local m4 = sim4:add_computer({ id = 1 })
+    sim4:write_file(m4, "/startup.lua", master_src)
+    sim4:write_file(m4, "/jukebox/config.lua", "{ autoplay = false, title = \"Club Jukebox\" }")
+    sim4:attach(m4, "top", sim4:make_modem("top"))
+    local mmon = sim4:make_monitor("monitor_0", 82, 40)
+    sim4:attach(m4, "monitor_0", mmon)
+    sim4:attach_wired(m4)
+    m4.autostart = false
+
+    -- A display: ender modem and a 4x1 monitor strip, no speakers. Another one 2x1, with a key file.
+    local d1 = sim4:add_computer({ id = 41, label = "lobby-sign" })
+    sim4:write_file(d1, "/startup.lua", speaker_baked)
+    sim4:attach(d1, "back", sim4:make_modem("back"))
+    local mon41 = sim4:make_monitor("top", nil, nil, { 4, 1 })
+    sim4:attach(d1, "top", mon41)
+    local d2 = sim4:add_computer({ id = 42 })
+    sim4:write_file(d2, "/startup.lua", speaker_generic)
+    sim4:write_file(d2, "/.jukebox/key", KEY)
+    sim4:attach(d2, "back", sim4:make_modem("back"))
+    local mon21 = sim4:make_monitor("top", nil, nil, { 2, 1 })
+    sim4:attach(d2, "top", mon21)
+
+    local verifies = 0
+    sim4:start()
+    local function on(mon, t) return Sim.find_text(mon, t) ~= nil end
+    local function screen(mon) return table.concat(mon.rows, "\n") end
+    local function cmd(c, s)
+        for chr in s:gmatch(".") do sim4:queue(c, "char", chr) end
+        sim4:queue(c, "key", 257)
+    end
+    sim4:run_for(1500)
+    check(mon41.scale == 1 and mon41.w == 39 and mon41.h == 5, "4x1 strip: text scale 1, 39x5 characters",
+        ("%s %dx%d"):format(tostring(mon41.scale), mon41.w, mon41.h))
+    check(on(mon41, "Waiting for the jukebox"), "4x1: waits for the master", screen(mon41))
+    check(on(mon21, "Waiting..."), "2x1: shorter waiting text", screen(mon21))
+
+    sim4:boot(m4)
+    check(sim4:run_until(function() return on(mon41, "Nothing playing") end, 20000), "4x1: idle once the master is heard",
+        screen(mon41))
+    check(sim4:run_until(function() return on(mon21, "Club Jukebox") end, 1000), "2x1: idle shows the jukebox's name",
+        screen(mon21))
+    local function online_count()
+        for yy = 1, mmon.h do
+            local n = mmon.rows[yy]:match("Speakers%s+(%d+)")
+            if n then return tonumber(n) end
+        end
+    end
+    check(sim4:run_until(function() return online_count() == 2 end, 8000), "master lists the displays",
+        screen(mmon))
+    local x, y = Sim.find_text(mmon, "Speakers")
+    sim4:queue(m4, "monitor_touch", "monitor_0", x, y)
+    sim4:run_for(300)
+    check(on(mmon, "lobby-sign") and on(mmon, "display"), "master's Speakers screen marks them as displays",
+        screen(mmon))
+    sim4:run_until(function() return on(mmon, "20 songs") or on(mmon, "2 songs") end, 15000)
+
+    cmd(m4, "play short one")
+    local started = sim4.now
+    check(sim4:run_until(function() return on(mon41, "Ann Artist") end, 4000), "4x1: shows the song as it starts",
+        screen(mon41))
+    check(sim4.now - started < 2500, "4x1: song shown within a moment of starting", sim4.now - started)
+    check(on(mon41, "0:20"), "4x1: song length", screen(mon41))
+    check(on(mon21, "Short One") and on(mon21, "Ann Artist"), "2x1: plain-text title and artist", screen(mon21))
+    sim4:run_for(5000)
+    check(screen(mon41):find("0:0[3-6] ") ~= nil, "4x1: elapsed time follows the song", screen(mon41))
+
+    cmd(m4, "pause")
+    check(sim4:run_until(function() return on(mon41, "Paused") end, 2000), "4x1: shows Paused", screen(mon41))
+    local frozen = mon41.rows[5]
+    sim4:run_for(3000)
+    check(mon41.rows[5] == frozen, "4x1: progress stops while paused")
+    cmd(m4, "play")
+    check(sim4:run_until(function() return not on(mon41, "Paused") end, 2000), "4x1: resumes")
+
+    cmd(m4, "play long way")
+    check(sim4:run_until(function() return on(mon41, "Kaito Mori") end, 4000), "4x1: next song shown", screen(mon41))
+    check(on(mon21, "The Long Way"), "2x1: long title starts at its beginning", screen(mon21))
+    local seen, title_rows, saw_bamboo = {}, 0, false
+    for _ = 1, 60 do
+        sim4:run_for(250)
+        local k = mon41.rows[1] .. mon41.rows[2] .. mon41.rows[3]
+        if not seen[k] then seen[k] = true; title_rows = title_rows + 1 end
+        if on(mon21, "Bamboo") then saw_bamboo = true end
+    end
+    check(title_rows > 20, "4x1: long title scrolls", title_rows)
+    check(saw_bamboo, "2x1: long title scrolls too")
+
+    cmd(m4, "stop")
+    check(sim4:run_until(function() return on(mon41, "Nothing playing") end, 3000), "4x1: idle after stop", screen(mon41))
+    check(d1.alive and not d1.crash and d2.alive and not d2.crash, "displays: no crash", tostring(d1.crash or d2.crash))
+    check(not (d1.output[#d1.output] or ""):find("error", 1, true), "displays: no error on the terminal")
+    check(m4.alive and not m4.crash, "displays: master fine", m4.crash)
+end
+
 if os.getenv("DUMP") then
     print("\n--- monitor ---")
     for y = 1, mon.h do print("|" .. mon.rows[y] .. "|") end

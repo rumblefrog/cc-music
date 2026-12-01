@@ -288,14 +288,15 @@ def("autoplay", "autoplay [on|off]", "Play random songs when Up Next runs out.",
 end)
 
 ---------------------------------------------------------------------------
-def("speakers", "speakers", "Every speaker: ID, name, online (on/off), volume, position.", function()
+def("speakers", "speakers", "Every speaker and display: ID, name, online (on/off), volume, position.", function()
     local list = speaker_list()
     if #list == 0 then return say("No speakers have checked in yet") end
     for _, s in ipairs(list) do
         local g = N.gains[s.id] or 1
         local pos, src = N.position(s)
-        say("#%-3d %-14s %-3s %-5s %s%s", s.id, speaker_name(s):sub(1, 14), N.online(s) and "on" or "off",
-            g == 0 and "muted" or (math.floor(g * 100 + 0.5) .. "%"), fmt_pos(pos), src == "manual" and " (by hand)" or "")
+        say("#%-3d %-14s %-3s %-5s %s%s%s", s.id, speaker_name(s):sub(1, 14), N.online(s) and "on" or "off",
+            g == 0 and "muted" or (math.floor(g * 100 + 0.5) .. "%"), fmt_pos(pos), src == "manual" and " (by hand)" or "",
+            N.is_display(s) and "  display" or ((s.nmon or 0) > 0 and "  + display" or ""))
     end
 end)
 
