@@ -575,6 +575,60 @@ do
     check(master.alive and not master.crash, "master still running", master.crash)
 end
 
+print("\n[integration] 6x4 monitor (61x26): every screen reachable")
+do
+    local sim3 = Sim.new()
+    local disk = sim3:new_disk("jb-001"); disk.id = 301
+    local list = {}
+    for i = 1, 20 do
+        local id = ("s%02d"):format(i)
+        local rec = { id = id, file = id .. ".dfpwm", title = ("Song %02d"):format(i), artist = "Band " .. (i % 4), bytes = 60000, disk = 1 }
+        list[i] = rec
+        disk.fs.files[rec.file] = ("\170"):rep(60000)
+    end
+    disk.fs.files["songs.json"] = manifest(list)
+    local ch = sim3:make_chest("minecraft:chest_0", 27); ch.slots[1] = disk
+    sim3:make_drive("drive_0")
+    local m3 = sim3:add_computer({ id = 1 })
+    sim3:write_file(m3, "/startup.lua", master_src)
+    sim3:write_file(m3, "/jukebox/config.lua", "{ autoplay = false }")
+    sim3:attach(m3, "top", sim3:make_modem("top"))
+    local mon3 = sim3:make_monitor("monitor_0", 61, 26)
+    sim3:attach(m3, "monitor_0", mon3)
+    sim3:attach_wired(m3)
+    local sp = sim3:add_computer({ id = 21, label = "porch" })
+    sim3:write_file(sp, "/startup.lua", speaker_baked)
+    sim3:attach(sp, "back", sim3:make_modem("back"))
+    local spk = sim3:make_speaker("top"); sim3:attach(sp, "top", spk)
+    sim3:start()
+    local function has(t) return Sim.find_text(mon3, t) ~= nil end
+    local function tap(t, dx)
+        sim3:run_until(function() return has(t) end, 1000)
+        local x, y = Sim.find_text(mon3, t)
+        assert(x, "not on the 61x26 monitor: " .. t .. "\n" .. table.concat(mon3.rows, "\n"))
+        sim3:queue(m3, "monitor_touch", "monitor_0", x + (dx or 0), y)
+        sim3:run_for(150)
+    end
+    check(sim3:run_until(function() return has("20 songs on 1 floppies") end, 20000), "6x4: library loads",
+        table.concat(mon3.rows, "\n"))
+    check(has("1/3") and has("Song 01") and not has("Song 08"), "6x4: library shows 7 songs a page with a pager")
+    tap("\31")
+    check(has("2/3") and has("Song 08"), "6x4: page down")
+    check(sim3:run_until(function() return has("Speakers 1") end, 15000), "6x4: Speakers tab in the sidebar")
+    tap("Speakers 1")
+    tap("porch")
+    check(has("Back") and has("Rename") and has("Forget"), "6x4: speaker detail screen fits")
+    tap("Rename")
+    check(has("Save") and has("shift") and has("space"), "6x4: rename keyboard fits")
+    tap("Cancel")
+    tap("Search")
+    check(has("All Songs") and has("Song 01"), "6x4: search shows results under the keyboard")
+    tap("Library"); tap("Song 08"); tap("Play Now")
+    check(sim3:run_until(function() return has("||") end, 3000), "6x4: play from the action sheet; bar shows pause")
+    check(has("Shuffle") and has("Repeat") and has(" + "), "6x4: shuffle, repeat and volume in the bar")
+    check(m3.alive and not m3.crash, "6x4: no crash", m3.crash)
+end
+
 print("\n[integration] master without a monitor (UI on its own screen)")
 do
     local sim2 = Sim.new()

@@ -3019,12 +3019,49 @@ function Canvas:pill(x, y, w, h, bg, under)
     end
 end
 
+--- A rounded two-row tile whose bottom sub-pixel row is left empty, so tiles in consecutive rows
+-- stay apart.
+function Canvas:tile2(x, y, w, bg, under)
+    self:fill(x, y, w, 1, bg)
+    for xx = x, x + w - 1 do self:sub(xx, y + 1, 15, bg, under) end
+    if w < 2 then return end
+    self:sub(x, y, 63 - 1, bg, under)
+    self:sub(x + w - 1, y, 63 - 2, bg, under)
+    self:sub(x, y + 1, 15 - 4, bg, under)
+    self:sub(x + w - 1, y + 1, 15 - 8, bg, under)
+end
+
 --- A thin horizontal line through the middle of a row (one sub-pixel high).
 function Canvas:hline(x, y, w, fg, bg, bits)
     for xx = x, x + w - 1 do self:sub(xx, y, bits or 12, fg, bg) end
 end
 
 --- Large text: each font pixel becomes one sub-pixel, so glyphs are 3 rows tall. Returns the width in cells.
+--- Width in characters of s drawn with Canvas:big.
+function Canvas.big_width(s, font)
+    local first, rows, data = font.first, font.rows, font.data
+    local n = 0
+    for i = 1, #s do
+        local c = s:byte(i)
+        if c == 32 then n = n + 3
+        else
+            local base = (c - first) * rows
+            local lo, hi = 7, -1
+            for r = 1, rows do
+                local m = data:byte(base + r) - 48
+                for b = 0, 5 do
+                    if math.floor(m / 2 ^ b) % 2 == 1 then
+                        if b < lo then lo = b end
+                        if b > hi then hi = b end
+                    end
+                end
+            end
+            n = n + (hi >= lo and (hi - lo + 1) or 0) + 1
+        end
+    end
+    return math.ceil(n / 2)
+end
+
 function Canvas:big(x, y, s, fg, bg, font)
     local first, rows, data = font.first, font.rows, font.data
     -- Lay the string out as a sub-pixel bitmap with proportional spacing.
@@ -3138,7 +3175,9 @@ __modules["master.ui.app"] = function(...)
 -- generous spacing and one job per screen region: a sidebar to move around, a large title, roomy
 -- two-line rows, and a now-playing bar. Every tap answers immediately: the touched control lights up
 -- before it acts, sheets slide up, the sidebar selection glides, screens fade in and notices pop up
--- as a small capsule. Big monitors (70x30 characters and up) get this layout; small screens a compact one.
+-- as a small capsule. Monitors from 56x20 characters up (a 6x4 advanced monitor is 61x26) get this
+-- layout; below 72x34 it is drawn tighter (two-line rows, a slimmer sidebar and bar). Smaller screens
+-- get a compact one-line layout.
 local U = require("master.util")
 local L = require("master.library")
 local P = require("master.player")
@@ -3248,6 +3287,17 @@ end
 
 local function layout()
     local w, h = cv.w, cv.h
+    if w >= 56 and h >= 20 and (w < 72 or h < 34) then
+        -- Tight: 6x4 monitors and similar. Same look, denser.
+        local bar_h = 6
+        local side = 15
+        return {
+            wide = true, tight = true, w = w, h = h, side = side,
+            x0 = side + 3, x1 = w - 4, index_x = w - 1,
+            bar = h - bar_h + 1, bottom = h - bar_h,
+            list_top = 7, row_h = 2,
+        }
+    end
     if w >= 70 and h >= 30 then
         local side = U.clamp(math.floor(w * 0.22), 16, 30)
         local bar_h = 8
@@ -3265,8 +3315,8 @@ local function layout()
 end
 
 -- Rows and paging for a list that starts at y0.
-local function pager(lay, key, y0, total)
-    local rows = math.max(1, math.floor((lay.bottom - y0 + 1) / lay.row_h))
+local function pager(lay, key, y0, total, rh)
+    local rows = math.max(1, math.floor((lay.bottom - y0 + 1) / (rh or lay.row_h)))
     local first = U.clamp(A.scroll[key] or 1, 1, math.max(1, total - rows + 1))
     A.scroll[key] = first
     return rows, first
@@ -3279,6 +3329,21 @@ local function draw_pager(lay, key, y, total, rows, first)
     local pages = math.max(1, math.ceil(total / rows))
     local page = math.floor((first - 1) / rows) + 1
     if pages <= 1 then return end
+    if lay.tight then
+        -- "^ 1/3 v": small enough to share the row with a subtitle or links.
+        local label = ("%d/%d"):format(page, pages)
+        local x = lay.x1 - 3
+        cv:pill(x, y, 4, 1, T.raised, T.bg)
+        cv:center(x, y, 4, "\31", page < pages and T.text or T.faint, T.raised)
+        cv:region(x, y, 4, 1, function() scroll_to(key, math.min(first + rows, math.max(1, total - rows + 1))) end)
+        x = x - #label - 2
+        cv:text(x + 1, y, label, T.dim, T.bg)
+        x = x - 4
+        cv:pill(x, y, 4, 1, T.raised, T.bg)
+        cv:center(x, y, 4, "\30", page > 1 and T.text or T.faint, T.raised)
+        cv:region(x, y, 4, 1, function() scroll_to(key, first - rows) end)
+        return x
+    end
     local label = ("%d of %d"):format(page, pages)
     local x = lay.x1 - 5
     cv:pill(x, y, 6, 1, T.raised, T.bg)
@@ -3293,6 +3358,12 @@ local function draw_pager(lay, key, y, total, rows, first)
     return x
 end
 
+-- Two-row tile for dense lists (a gap under it keeps stacked rows apart).
+local function tile2(x, y, w, colour, under, glyph)
+    cv:tile2(x, y, w, colour, under)
+    if glyph then cv:center(x, y, w, glyph, T.bg, colour) end
+end
+
 local function tile(x, y, w, h, colour, under, glyph)
     cv:pill(x, y, w, h, colour, under)
     if glyph then cv:center(x, y + math.floor((h - 1) / 2), w, glyph, T.bg, colour) end
@@ -3302,9 +3373,25 @@ end
 -- Rows
 ---------------------------------------------------------------------------
 -- A song row: artwork tile, title, artist, duration, hairline. Returns nothing; registers the tap.
-local function song_row(lay, s, x, y, w, on_tap, lead)
+local function song_row(lay, s, x, y, w, on_tap, lead, rh)
     local playing = P.current == s
-    if lay.wide then
+    rh = rh or lay.row_h
+    if lay.wide and rh == 2 then
+        -- Two lines, no hairline: title and duration, then the artist; a small artwork tile.
+        local tx = x
+        if lead then
+            cv:text(x, y, lead, T.dim, T.bg)
+            tx = x + #lead + 1
+        end
+        tile2(tx, y, 3, playing and T.text or art_colour(s), T.bg, playing and "\14" or nil)
+        local dur = U.fmt_time(L.duration_ms(s))
+        local text_x = tx + 5
+        local tw = x + w - text_x - #dur - 2
+        cv:text(text_x, y, cut(s.title, tw), playing and T.accent or T.text, T.bg)
+        cv:text(text_x, y + 1, cut(artist_of(s), tw), T.dim, T.bg)
+        cv:text(x + w - #dur, y, dur, T.dim, T.bg)
+        cv:region(x, y, w, 2, on_tap)
+    elseif lay.wide and rh == 3 then
         local tx = x
         if lead then
             cv:text(x, y, lead, T.dim, T.bg)
@@ -3321,7 +3408,7 @@ local function song_row(lay, s, x, y, w, on_tap, lead)
         cv:region(x, y, w, 3, on_tap)
     else
         local dur = U.fmt_time(L.duration_ms(s))
-        local aw = math.floor(w * 0.35)
+        local aw = math.floor(w * (lay.wide and 0.38 or 0.35))
         local tw = w - aw - #dur - 2
         cv:text(x, y, cut((lead and (lead .. " ") or "") .. s.title, tw), playing and T.accent or T.text, T.bg)
         cv:text(x + tw + 1, y, cut(artist_of(s), aw), T.dim, T.bg)
@@ -3336,16 +3423,17 @@ local function open_sheet(song, qi)
 end
 
 -- A list of songs from y0 down to the bottom of the content area.
-local function song_list(lay, key, y0, list, lead_fn, on_tap)
-    local rows, first = pager(lay, key, y0, #list)
+local function song_list(lay, key, y0, list, lead_fn, on_tap, rh)
+    rh = rh or lay.row_h
+    local rows, first = pager(lay, key, y0, #list, rh)
     for r = 0, rows - 1 do
         local i = first + r
         local s = list[i]
         if not s then break end
         local song, entry = s, nil
         if type(s) == "table" and s.song then song, entry = s.song, s end
-        song_row(lay, song, lay.x0, y0 + r * lay.row_h, lay.x1 - lay.x0 + 1,
-            function() on_tap(song, i, entry) end, lead_fn and lead_fn(i, entry))
+        song_row(lay, song, lay.x0, y0 + r * rh, lay.x1 - lay.x0 + 1,
+            function() on_tap(song, i, entry) end, lead_fn and lead_fn(i, entry), rh)
     end
     return rows, first
 end
@@ -3442,7 +3530,7 @@ local KEYS = { "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-&." }
 -- letter keys show the case they type. Returns the last row used.
 local function keyboard(lay, x0, fw, ky0, on_key, opts)
     opts = opts or {}
-    local kh, gap = 1, lay.wide and 1 or 0
+    local kh, gap = 1, (lay.wide and not lay.tight) and 1 or 0
     local kw = U.clamp(math.floor((fw - 3) / 10) - 1, 2, 7)
     local function key(x, yy, w, label, fn, fg, bg)
         bg = bg or T.raised
@@ -3500,7 +3588,15 @@ local function view_search(lay)
         A.scroll.search = 1
     end)
     local list_top = last_y + 2
-    if lay.wide then
+    if lay.tight then
+        -- One-line results so a useful number fit under the keyboard.
+        cv:text(x0, list_top, A.query == "" and "All Songs" or ("%d results"):format(#results), T.text, T.bg)
+        list_top = list_top + 1
+        if list_top > lay.bottom then return end
+        local rows, first = song_list(lay, "search", list_top, results, nil, function(s) open_sheet(s) end, 1)
+        draw_pager(lay, "search", list_top - 1, #results, rows, first)
+        return
+    elseif lay.wide then
         cv:text(x0, list_top, A.query == "" and "All Songs" or ("%d results"):format(#results), T.text, T.bg)
         list_top = list_top + 2
     else
@@ -3630,9 +3726,15 @@ local function view_speaker_detail(lay, s)
     local state = on and ((s.state == "playing") and "Playing" or "Idle") or "Offline"
     local name = s.label or ("speaker-" .. s.id)
     if lay.wide then
-        cv:big(x0, 2, cut(name, math.floor((w - 20) / 3)), T.text, T.bg, BIG)
-        local back = "\171 All Speakers"
+        local back = lay.tight and "\171 Back" or "\171 All Speakers"
         local bw = #back + 4
+        local big_name = name
+        local room = w - bw - 1
+        if Canvas.big_width(big_name, BIG) > room then
+            while #big_name > 1 and Canvas.big_width(big_name .. "..", BIG) > room do big_name = big_name:sub(1, -2) end
+            big_name = big_name .. ".."
+        end
+        cv:big(x0, 2, big_name, T.text, T.bg, BIG)
         cv:pill(x1 - bw + 1, 3, bw, 1, T.raised, T.bg)
         cv:center(x1 - bw + 1, 3, bw, back, T.text, T.raised)
         cv:region(x1 - bw + 1, 2, bw, 3, open_page(function() A.detail = nil end))
@@ -3647,6 +3749,10 @@ local function view_speaker_detail(lay, s)
     local loc = p and (fmt_pos(p) .. (src == "gps" and "  (GPS)" or "  (set by hand)")) or "Unknown - tap to set"
     local dist = (on and s.dist) and (("%d blocks from the master"):format(math.floor(s.dist + 0.5))) or "Unknown"
     local build = "Build " .. tostring(s.build or "?") .. (s.build == N.speaker_build and "  \183  up to date" or "  \183  update pending")
+    if lay.tight then
+        dist = (on and s.dist) and (("%d blocks away"):format(math.floor(s.dist + 0.5))) or "Unknown"
+        build = tostring(s.build or "?") .. (s.build == N.speaker_build and "  \183  current" or "  \183  pending")
+    end
     local rows = {
         { "Location", loc, open_page(function() A.edit = { kind = "loc", id = s.id, text = p and (("%d %d %d"):format(p[1], p[2], p[3])) or "" } end), not p },
         { "Distance", dist },
@@ -3656,8 +3762,8 @@ local function view_speaker_detail(lay, s)
         { "Volume", nil },
     }
     local top = lay.wide and 7 or 3
-    local pitch = lay.wide and 2 or 1
-    local card_h = #rows * pitch + (lay.wide and 1 or 0)
+    local pitch = (lay.wide and not lay.tight) and 2 or 1
+    local card_h = #rows * pitch + (lay.wide and (lay.tight and 2 or 1) or 0)
     if lay.wide then cv:pill(x0, top, w, card_h, T.side, T.bg) end
     local cbg = lay.wide and T.side or T.bg
     for i, r in ipairs(rows) do
@@ -3679,11 +3785,11 @@ local function view_speaker_detail(lay, s)
             cv:region(vx - 2, y, 4, 1, function() N.set_gain(s.id, gain - 0.1) end)
             cv:region(vx + 10, y, 5, 1, function() N.set_gain(s.id, gain + 0.1) end)
         end
-        if lay.wide and i < #rows then cv:hline(x0 + 2, y + 1, w - 3, T.raised, cbg) end
+        if pitch == 2 and i < #rows then cv:hline(x0 + 2, y + 1, w - 3, T.raised, cbg) end
     end
 
     -- Actions
-    local by = top + card_h + (lay.wide and 2 or 1)
+    local by = top + card_h + (lay.wide and (lay.tight and 1 or 2) or 1)
     local bh = lay.wide and 3 or 1
     local acts = {
         { "Rename", open_page(function() A.edit = { kind = "rename", id = s.id, text = s.label or "" } end) },
@@ -3698,7 +3804,12 @@ local function view_speaker_detail(lay, s)
         cv:center(bx, by + math.floor((bh - 1) / 2), bw, a[1], a[3] and T.danger or T.text, T.raised)
         cv:region(bx, by, bw, bh, a[2])
     end
-    if not p and lay.wide and by + bh + 1 <= lay.bottom then
+    if not p and lay.wide and lay.tight and by + bh + 1 <= lay.bottom then
+        cv:text(x0, by + bh + 1, cut("No GPS fix: tap Location to type it, or set up", w), T.faint, T.bg)
+        if by + bh + 2 <= lay.bottom then
+            cv:text(x0, by + bh + 2, cut("GPS hosts (Speakers \16 GPS disk).", w), T.faint, T.bg)
+        end
+    elseif not p and lay.wide and by + bh + 1 <= lay.bottom then
         cv:text(x0, by + bh + 1, cut("No GPS fix. Boot 4+ computers from a GPS disk to locate speakers", w), T.faint, T.bg)
         cv:text(x0, by + bh + 2, cut("automatically, or tap Location to type the position.", w), T.faint, T.bg)
     end
@@ -3719,14 +3830,17 @@ local function view_speakers(lay)
         return a.id < b.id
     end)
     local sub = ("%d of %d online"):format(N.online_count(), #list)
-    local y = header(lay, "Speakers", sub)
+    local y = header(lay, "Speakers", not lay.tight and sub or nil)
     local acts = {
         { "Resync", function() P.cmd("resync"); A.notify("Re-syncing all speakers") end },
         { "Update", function() N.update("*"); A.notify("Sent speaker update to everyone") end },
         { "Installer", function() local _, msg = A.actions.installer(); A.notify(msg, 6) end },
         { "GPS disk", function() local _, msg = A.actions.gps_disk(); A.notify(msg, 6) end },
     }
-    if lay.wide then links(lay.x0 + #sub + 3, y, acts) else links(lay.w - 30, 2, { acts[1], acts[3] }) end
+    if lay.tight then
+        -- No room for the subtitle beside four links: it moves up next to the title (drawn below).
+        links(lay.x0, y, acts)
+    elseif lay.wide then links(lay.x0 + #sub + 3, y, acts) else links(lay.w - 30, 2, { acts[1], acts[3] }) end
     if #list == 0 then
         local cy = math.floor((lay.list_top + lay.bottom) / 2) - 1
         local cx, cw = lay.x0, lay.x1 - lay.x0 + 1
@@ -3751,6 +3865,31 @@ local function view_speakers(lay)
         if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
         local bx = x + w - 26
         local open = open_page(function() A.detail = s.id end)
+        if lay.tight then
+            -- Two lines: name, volume and a Mute chip; then state and position. +/- live on its screen.
+            detail = on and (s.state or "?") or "offline"
+            if p then detail = detail .. "  \183  " .. fmt_pos(p) end
+            if s.build ~= N.speaker_build then detail = detail .. "  \183  update pending" end
+            local gain_txt = muted and "Muted" or ("%d%%"):format(math.floor(gain * 100 + 0.5))
+            local mw = 8
+            local mx = x + w - mw
+            tile2(x, yy, 3, on and T.good or T.raised, T.bg)
+            local name_w = mx - x - 5 - #gain_txt - 3
+            local name = cut(s.label or "?", name_w - #tostring(s.id) - 2)
+            cv:text(x + 5, yy, name, on and T.text or T.dim, T.bg)
+            cv:text(x + 6 + #name, yy, "#" .. s.id, T.faint, T.bg)
+            cv:text(mx - 2 - #gain_txt, yy, gain_txt, muted and T.warn or T.dim, T.bg)
+            cv:text(x + 5, yy + 1, cut(detail, w - 7), T.dim, T.bg)
+            cv:text(x + w - 1, yy + 1, "\16", T.faint, T.bg)
+            cv:region(x, yy, mx - x - 1, 2, open)
+            cv:region(x + w - 2, yy + 1, 2, 1, open)
+            local label = on and (muted and "Unmute" or "Mute") or "Forget"
+            cv:pill(mx, yy, mw, 1, muted and T.text or T.raised, T.bg)
+            cv:center(mx, yy, mw, label, muted and T.bg or T.text, muted and T.text or T.raised)
+            cv:region(mx, yy, mw, 1, function()
+                if on then N.set_gain(s.id, gain > 0 and 0 or 1) else N.forget(s.id) end
+            end)
+        else
         if lay.wide then
             tile(x, yy, 3, 2, on and T.good or T.raised, T.bg)
             local name = cut(s.label or "?", bx - x - 14)
@@ -3779,8 +3918,13 @@ local function view_speakers(lay)
         cv:region(mx, yy, 10, 1, function()
             if on then N.set_gain(s.id, gain > 0 and 0 or 1) else N.forget(s.id) end
         end)
+        end
     end
-    if lay.wide then draw_pager(lay, "speakers", y, #list, rows, first) end
+    if lay.tight then
+        if not draw_pager(lay, "speakers", 3, #list, rows, first) then
+            cv:text(lay.x1 - #sub + 1, 3, sub, T.dim, T.bg)
+        end
+    elseif lay.wide then draw_pager(lay, "speakers", y, #list, rows, first) end
 end
 
 ---------------------------------------------------------------------------
@@ -3902,6 +4046,56 @@ local function draw_bar(lay)
             cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
             x = x + bw2 + 1
         end
+        return
+    end
+
+    if lay.tight then
+        -- Row y is padding. y+1..y+3: artwork, title and artist, the transport, then shuffle and
+        -- repeat stacked on the right. y+4: times and progress, then volume. y+5: padding.
+        local rx = w - 1
+        local tw2 = 12
+        local tgx = rx - tw2 + 1
+        local function chip(yy, label, on, fn)
+            cv:pill(tgx, yy, tw2, 1, on and T.text or T.raised, T.side)
+            cv:center(tgx, yy, tw2, label, on and T.bg or T.dim, on and T.text or T.raised)
+            cv:region(tgx, yy, tw2, 1, fn)
+        end
+        chip(y + 1, "Shuffle", P.shuffle, P.toggle_shuffle)
+        chip(y + 3, ({ off = "Repeat", all = "Repeat All", one = "Repeat One" })[P.repeat_mode],
+            P.repeat_mode ~= "off", P.cycle_repeat)
+
+        local pw = 7
+        local nx = tgx - 2 - 5             -- next button (5 wide)
+        local px = nx - 1 - pw             -- play / pause pill
+        local vx0 = px - 1 - 5             -- previous button
+        cv:pill(px, y + 1, pw, 3, T.text, T.side)
+        cv:center(px, y + 2, pw, playing and "||" or "\16", T.bg, T.text)
+        cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
+        cv:center(vx0, y + 2, 5, "\17\17", T.text, T.side)
+        cv:region(vx0, y + 1, 5, 3, function() P.cmd("prev") end)
+        cv:center(nx, y + 2, 5, "\16\16", T.text, T.side)
+        cv:region(nx, y + 1, 5, 3, function() P.cmd("next") end)
+
+        tile(3, y + 1, 5, 3, s and art_colour(s) or T.raised, T.side, "\14")
+        local tx = 9
+        local tw = vx0 - tx - 2
+        cv:text(tx, y + 1, cut(title, tw), s and T.text or T.dim, T.side)
+        cv:text(tx, y + 2, cut(sub, tw), T.dim, T.side)
+
+        local py = y + 4
+        local tl, tr = U.fmt_time(pos), "-" .. U.fmt_time(math.max(0, dur - pos))
+        local vw = 8
+        local vx = rx - vw - 1
+        cv:text(vx - 2, py, "-", T.dim, T.side)
+        cv:region(vx - 3, py, 3, 1, function() P.set_volume(P.volume - 0.25) end)
+        track(vx, py, vw, P.volume / 3, T.dim, T.faint, function(r, bw2) P.set_volume(3 * r / bw2) end)
+        cv:text(vx + vw + 1, py, "+", T.dim, T.side)
+        cv:region(vx + vw, py, 3, 1, function() P.set_volume(P.volume + 0.25) end)
+        cv:text(3, py, tl, T.dim, T.side)
+        local bx = 3 + #tl + 1
+        local bw = vx - 5 - #tr - bx
+        cv:text(bx + bw + 1, py, tr, T.dim, T.side)
+        track(bx, py, bw, dur > 0 and U.clamp(pos / dur, 0, 1) or 0, T.text, T.faint, seek)
         return
     end
 
@@ -4028,7 +4222,22 @@ local function draw_nav(lay)
         cv:region(1, y, sw, 3, select_tab(t[1]))
     end
     -- Library maintenance
-    local fy = 3 + #TABS * 3 + 3
+    local fy = 3 + #TABS * 3 + (lay.tight and 2 or 3)
+    if lay.tight then
+        local function side_link(yy, label, fn)
+            cv:text(4, yy, label, T.accent, T.side)
+            cv:region(1, yy, sw, 1, fn)
+        end
+        side_link(fy, "Scan new", function() A.notify("Scanning for new floppies..."); A.actions.rescan(false) end)
+        side_link(fy + 1, "Full scan", function() A.notify("Re-reading every floppy..."); A.actions.rescan(true) end)
+        local st, bad = status_text()
+        local y = lay.bar - 1
+        if y > fy + 2 then
+            if st then cv:text(3, y, cut(st, sw - 3), bad and T.warn or T.dim, T.side)
+            elseif os.date then cv:text(3, y, os.date("%H:%M"), T.faint, T.side) end
+        end
+        return
+    end
     cv:text(3, fy, "Floppies", T.dim, T.side)
     local function side_link(yy, label, fn)
         cv:text(4, yy, label, T.accent, T.side)
@@ -4857,7 +5066,7 @@ end
 -- Jukebox master controller. Install as /startup.lua on an advanced computer with:
 --   * an ender modem (broadcasts to speakers)
 --   * a wired modem network with disk drives + storage chests full of song floppies
---   * an advanced monitor (any size; designed for 8x6)
+--   * an advanced monitor (designed for 6x4; larger ones work too)
 local U = require("master.util")
 local C = require("master.config")
 local K = require("master.keys")

@@ -100,12 +100,49 @@ function Canvas:pill(x, y, w, h, bg, under)
     end
 end
 
+--- A rounded two-row tile whose bottom sub-pixel row is left empty, so tiles in consecutive rows
+-- stay apart.
+function Canvas:tile2(x, y, w, bg, under)
+    self:fill(x, y, w, 1, bg)
+    for xx = x, x + w - 1 do self:sub(xx, y + 1, 15, bg, under) end
+    if w < 2 then return end
+    self:sub(x, y, 63 - 1, bg, under)
+    self:sub(x + w - 1, y, 63 - 2, bg, under)
+    self:sub(x, y + 1, 15 - 4, bg, under)
+    self:sub(x + w - 1, y + 1, 15 - 8, bg, under)
+end
+
 --- A thin horizontal line through the middle of a row (one sub-pixel high).
 function Canvas:hline(x, y, w, fg, bg, bits)
     for xx = x, x + w - 1 do self:sub(xx, y, bits or 12, fg, bg) end
 end
 
 --- Large text: each font pixel becomes one sub-pixel, so glyphs are 3 rows tall. Returns the width in cells.
+--- Width in characters of s drawn with Canvas:big.
+function Canvas.big_width(s, font)
+    local first, rows, data = font.first, font.rows, font.data
+    local n = 0
+    for i = 1, #s do
+        local c = s:byte(i)
+        if c == 32 then n = n + 3
+        else
+            local base = (c - first) * rows
+            local lo, hi = 7, -1
+            for r = 1, rows do
+                local m = data:byte(base + r) - 48
+                for b = 0, 5 do
+                    if math.floor(m / 2 ^ b) % 2 == 1 then
+                        if b < lo then lo = b end
+                        if b > hi then hi = b end
+                    end
+                end
+            end
+            n = n + (hi >= lo and (hi - lo + 1) or 0) + 1
+        end
+    end
+    return math.ceil(n / 2)
+end
+
 function Canvas:big(x, y, s, fg, bg, font)
     local first, rows, data = font.first, font.rows, font.data
     -- Lay the string out as a sub-pixel bitmap with proportional spacing.
