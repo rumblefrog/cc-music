@@ -1,0 +1,9 @@
+cc-music converter shell. Run ccm-convert as many times as you like, for example:
+
+  ccm-convert "https://www.youtube.com/playlist?list=PL..."
+  ccm-convert "daft punk one more time"
+  ccm-convert music/some-album/
+
+Songs go to ./upload/drop-NNN/ in the folder you mounted. ccm-convert -h lists
+the options. Type exit (or press Ctrl-D) when you're done.
+

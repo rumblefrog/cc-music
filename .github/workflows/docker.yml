@@ -76,6 +76,15 @@ jobs:
           ls -ln "$work/upload/drop-001"
           test "$(stat -c %u:%g "$work/upload/drop-001/Some Band__Tune.dfpwm")" = "$(id -u):$(id -g)"
 
+      - name: No arguments with -it gives a shell to run the converter from
+        run: |
+          # shellcheck disable=SC2016 # $(id -u) is for the shell in the container
+          printf '%s\n' 'ccm-convert --version' 'echo "uid=$(id -u)"' 'exit' \
+            | script -qec "docker run --rm -it -v '$RUNNER_TEMP/work:/work' cc-music-convert:test" /dev/null \
+            | tr -d '\r' | tee shell.log
+          grep -q 'ccm:/work' shell.log
+          grep -q "uid=$(id -u)" shell.log
+
       - name: Image tags
         id: meta
         if: github.event_name != 'pull_request'

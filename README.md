@@ -30,7 +30,8 @@ docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert "daft pu
 ```
 
 It takes the same inputs as the script: YouTube or Spotify links, search terms, and audio files or
-folders inside the current folder. See [tools/convert/README.md](tools/convert/README.md#with-docker).
+folders inside the current folder. Leave the inputs out to get a shell in the container where you
+can run `ccm-convert` as many times as you like. See [tools/convert/README.md](tools/convert/README.md#with-docker).
 
 Quick start:
 

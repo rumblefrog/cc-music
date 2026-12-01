@@ -26,6 +26,22 @@ search terms, files and `.txt` lists, exactly as in the examples below. The
 image has ffmpeg, jq, yt-dlp (with deno, which it needs for YouTube) and spotdl,
 for amd64 and arm64 (Apple Silicon, Raspberry Pi).
 
+For a longer session, leave out the arguments and you get a shell inside the
+container instead. Run `ccm-convert` in it as many times as you like, then type
+`exit`:
+
+```console
+$ docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert
+ccm:/work$ ccm-convert "https://www.youtube.com/playlist?list=PL..."
+ccm:/work$ ccm-convert "daft punk one more time"
+ccm:/work$ ccm-convert --trim music/some-album/
+ccm:/work$ exit
+```
+
+`ccm-convert` in the shell is the same script, with the same options. Each run
+starts new drop folders, and songs already in a drop folder are skipped. Ctrl-C
+stops a run and gives you the shell back.
+
 To type less, make an alias (single quotes, so `$PWD` is read each time):
 
 ```sh
@@ -56,8 +72,8 @@ Things to know:
   working. The image is rebuilt every week with the newest yt-dlp, so if
   downloads start failing, run `docker pull ghcr.io/rumblefrog/cc-music-convert`
   first.
-- `-it` gives coloured output and lets Ctrl-C stop a run cleanly. Leave it out
-  when running from a script.
+- `-it` gives coloured output, lets Ctrl-C stop a run cleanly and is needed
+  for the shell. Leave it out when running from a script.
 
 Tags: `latest` follows `main`, `sha-<commit>` pins one build, and release tags
 like `v1.2.3` publish `1.2.3` and `1.2`. To build the image yourself:
