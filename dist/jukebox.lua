@@ -4219,16 +4219,28 @@ end
 ---------------------------------------------------------------------------
 -- Now-playing bar
 ---------------------------------------------------------------------------
--- The play / pause glyph in a button w cells wide. w is even so that "||" (two cells) sits on the
--- button's centre line; an odd width leaves it half a cell to the left. The one-cell play triangle
--- goes in the cell just right of the centre line: its solid side is on the left, so this is where it
--- looks centred.
-local function transport_glyph(x, y, w, playing, fg, bg)
-    local right = x + math.floor(w / 2) -- first cell right of the centre line
+-- The play / pause button: a pill with its glyph, in a slot w cells wide and h tall (w even).
+-- A glyph can only sit on a cell, so its centre is where the font puts it: the one-cell play
+-- triangle centres on the middle of a cell, the two-cell "||" on the line between two cells. The
+-- pill follows the glyph. Paused, it is the w - 1 cells from the slot's left edge, centred on the
+-- triangle. Playing, it is w - 1 cells wide again but starts and ends half a cell in (teletext
+-- half-cells), so it is centred on "||" and on the slot. `under` is the colour behind the slot.
+local function transport_button(x, y, w, h, playing, fg, bg, under)
+    local gy = y + math.floor((h - 1) / 2)
     if playing then
-        cv:text(right - 1, y, "||", fg, bg)
+        cv:fill(x + 1, y, w - 2, h, bg)
+        for i = 0, h - 1 do
+            local top, bottom = h > 1 and i == 0, h > 1 and i == h - 1
+            -- the right column of the first cell and the left column of the last, rounded at the
+            -- corners like Canvas:pill
+            cv:sub(x, y + i, 2 + 8 + 32 - (top and 2 or 0) - (bottom and 32 or 0), bg, under)
+            cv:sub(x + w - 1, y + i, 1 + 4 + 16 - (top and 1 or 0) - (bottom and 16 or 0), bg, under)
+        end
+        cv:text(x + math.floor(w / 2) - 1, gy, "||", fg, bg)
     else
-        cv:text(right, y, "\16", fg, bg)
+        cv:fill(x + w - 1, y, 1, h, under)
+        cv:pill(x, y, w - 1, h, bg, under)
+        cv:text(x + math.floor(w / 2) - 1, gy, "\16", fg, bg)
     end
 end
 
@@ -4273,8 +4285,12 @@ local function draw_bar(lay)
         for _, b in ipairs(btn) do
             local bw2 = b[4] or (#b[1] + 2)
             local hot = b[3]
-            cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
-            if b[4] then transport_glyph(x, y + 2, bw2, playing, T.bg, T.text) end
+            if b[4] then
+                transport_button(x, y + 2, bw2, 1, playing, T.bg, T.text, T.side)
+                cv:region(x, y + 2, bw2, 1, b[2])
+            else
+                cv:button(x, y + 2, bw2, 1, b[1], hot and T.bg or T.text, hot and T.text or T.raised, b[2])
+            end
             x = x + bw2 + 1
         end
         return
@@ -4299,8 +4315,7 @@ local function draw_bar(lay)
         local nx = tgx - 2 - 5             -- next button (5 wide)
         local px = nx - 1 - pw             -- play / pause pill
         local vx0 = px - 1 - 5             -- previous button
-        cv:pill(px, y + 1, pw, 3, T.text, T.side)
-        transport_glyph(px, y + 2, pw, playing, T.bg, T.text)
+        transport_button(px, y + 1, pw, 3, playing, T.bg, T.text, T.side)
         cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
         cv:center(vx0, y + 2, 5, "\17\17", T.text, T.side)
         cv:region(vx0, y + 1, 5, 3, function() P.cmd("prev") end)
@@ -4343,8 +4358,7 @@ local function draw_bar(lay)
     -- Transport: previous, play/pause, next
     local pw = 10
     local px = cx - math.floor(pw / 2)
-    cv:pill(px, y + 1, pw, 3, T.text, T.side)
-    transport_glyph(px, y + 2, pw, playing, T.bg, T.text)
+    transport_button(px, y + 1, pw, 3, playing, T.bg, T.text, T.side)
     cv:region(px, y + 1, pw, 3, function() P.cmd("toggle") end)
     cv:center(px - 9, y + 2, 7, "\17\17", T.text, T.side)
     cv:region(px - 9, y + 1, 7, 3, function() P.cmd("prev") end)
