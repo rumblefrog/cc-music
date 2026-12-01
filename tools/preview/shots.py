@@ -28,6 +28,7 @@ SHOTS = [
     ("speakers", "Speakers: every speaker computer, its state, position and volume", "end"),
     ("speaker-detail", "Tap a speaker for its details", "end"),
     ("rename", "Rename it from the monitor: the speaker computer relabels itself", "before_last_tap"),
+    ("delete", "The playing song: it warns the music will skip", "end"),
 ]
 
 

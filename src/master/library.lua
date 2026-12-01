@@ -123,6 +123,42 @@ function L.set_disk(label, songs, free, capacity)
     L.save()
 end
 
+--- Take a song out of the index: every record of `file` on floppy `label` (a rescan may have made a
+-- new record for it). The other songs keep their records. `free` updates the floppy's free space.
+function L.remove_file(label, file, free)
+    local keep, n = {}, 0
+    for _, s in ipairs(L.songs) do
+        if s.disk == label and s.file == file then
+            n = n + 1
+            if L.by_id[s.id] == s then L.by_id[s.id] = nil end
+        else
+            keep[#keep + 1] = s
+        end
+    end
+    L.songs = keep
+    local d = L.disks[label]
+    if d then
+        d.songs = math.max(0, (d.songs or n) - n)
+        if free then d.free = free end
+    end
+    touch()
+    L.save()
+    return n
+end
+
+--- Put a song record back (a delete that failed).
+function L.restore(song)
+    for _, s in ipairs(L.songs) do
+        if s.disk == song.disk and s.file == song.file then return end
+    end
+    L.songs[#L.songs + 1] = song
+    L.by_id[song.id] = song
+    local d = L.disks[song.disk]
+    if d then d.songs = (d.songs or 0) + 1 end
+    touch()
+    L.save()
+end
+
 function L.forget_disk(label)
     L.set_disk(label, {}, nil, nil)
     L.disks[label] = nil

@@ -13,6 +13,7 @@ local P = require("master.player")
 local N = require("master.net")
 local Ch = require("master.changer")
 local I = require("master.ingest")
+local Del = require("master.delete")
 local Canvas = require("master.ui.canvas")
 local BIG = require("shared.bigfont")
 
@@ -762,8 +763,112 @@ end
 ---------------------------------------------------------------------------
 -- Action sheet
 ---------------------------------------------------------------------------
+-- Dim everything behind a sheet or dialog. Tapping outside it closes it.
+local function dim_behind(lay)
+    local fg_dim = { [T.text] = T.faint, [T.accent] = T.faint, [T.good] = T.faint, [T.warn] = T.faint,
+        [T.danger] = T.faint, [T.dim] = T.raised, [T.faint] = T.raised, [T.sep] = T.side, [T.bg] = T.bg,
+        [T.side] = T.bg, [T.raised] = T.side }
+    local bg_dim = { [T.side] = T.bg, [T.raised] = T.side, [T.text] = T.faint, [T.accent] = T.raised,
+        [T.good] = T.raised, [T.faint] = T.raised }
+    for _, c in ipairs(ART) do fg_dim[c] = T.raised; bg_dim[c] = T.raised end
+    cv:recolour(fg_dim, bg_dim)
+    cv:region(1, 1, lay.w, lay.h, function() A.popup = nil end)
+end
+
+-- Words of s in lines of at most n characters.
+local function wrap(s, n)
+    local lines, line = {}, ""
+    for word in s:gmatch("%S+") do
+        if line == "" then line = word
+        elseif #line + 1 + #word <= n then line = line .. " " .. word
+        else lines[#lines + 1] = line; line = word end
+    end
+    if line ~= "" then lines[#lines + 1] = line end
+    for i, l in ipairs(lines) do lines[i] = cut(l, n) end
+    return lines
+end
+
+-- What deleting the song will do besides erasing it: one sentence, or nil.
+local function delete_note(s)
+    local use = P.uses(s.id)
+    if use == "current" then
+        if P.state == "playing" or P.state == "loading" then return "It's playing now: the music skips to the next song." end
+        return "It's paused now: playback stops."
+    elseif use == "queued" then
+        return "It also comes out of Up Next."
+    end
+end
+
+local function confirm_delete(s)
+    A.popup = nil
+    A.notify("Deleting " .. s.title .. "...")
+    Del.request(s, function(ok, err)
+        if ok then A.notify("Deleted " .. s.title)
+        else A.notify("Couldn't delete " .. s.title .. ": " .. tostring(err), 8) end
+    end)
+end
+
+-- "Delete this song?" Asked before a song's file is erased from its floppy.
+local function draw_confirm(lay)
+    local p = A.popup
+    local s = p.song
+    dim_behind(lay)
+    local note = delete_note(s)
+    local where = "floppy " .. tostring(s.disk)
+    if not lay.wide then
+        local lines = { { "Delete " .. s.title .. "?", T.text } }
+        local function add(text, colour)
+            for _, l in ipairs(wrap(text, lay.w - 2)) do lines[#lines + 1] = { l, colour } end
+        end
+        add("Erases it from " .. where .. ". This can't be undone.", T.dim)
+        if note then add(note, T.warn) end
+        local h = #lines + 2
+        local y = math.max(1, lay.h - h)
+        y = y + math.floor((h + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+        cv:fill(1, y, lay.w, h + 1, T.raised)
+        cv:region(1, y, lay.w, h + 1, function() end)
+        for i, l in ipairs(lines) do cv:text(2, y + i - 1, cut(l[1], lay.w - 2), l[2], T.raised) end
+        local by = y + #lines
+        cv:text(3, by, "Delete", T.danger, T.raised)
+        cv:region(1, by, lay.w, 1, function() confirm_delete(s) end)
+        cv:text(3, by + 1, "Cancel", T.accent, T.raised)
+        cv:region(1, by + 1, lay.w, 1, function() A.popup = nil end)
+        return
+    end
+
+    local w = U.clamp(math.floor(lay.w * 0.5), 34, 48)
+    local msg = wrap("Erases it from " .. where .. ".", w - 4)
+    for _, l in ipairs(wrap("This can't be undone.", w - 4)) do msg[#msg + 1] = l end
+    local warn = note and wrap(note, w - 4) or {}
+    local k = #msg + #warn
+    local h = 10 + k
+    local x = math.floor((lay.w - w) / 2) + 1
+    local y = math.max(2, math.floor((lay.bar - h) / 2) + 1)
+    y = y + math.floor((lay.h - y + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+    cv:pill(x, y, w, h, T.raised, T.bg)
+    cv:region(x, y, w, h, function() end)
+    cv:center(x, y + 1, w, "Delete this song?", T.text, T.raised)
+    -- The song, as in the action sheet.
+    tile(x + 2, y + 3, 3, 2, art_colour(s), T.raised)
+    cv:text(x + 7, y + 3, cut(s.title, w - 9), T.text, T.raised)
+    cv:text(x + 7, y + 4, cut(artist_of(s) .. "  \183  " .. U.fmt_time(L.duration_ms(s)), w - 9), T.dim, T.raised)
+    local ly = y + 6
+    for _, l in ipairs(msg) do cv:center(x, ly, w, l, T.dim, T.raised); ly = ly + 1 end
+    for _, l in ipairs(warn) do cv:center(x, ly, w, l, T.warn, T.raised); ly = ly + 1 end
+    -- Cancel | Delete, split by hairlines.
+    local by = y + h - 3
+    cv:hline(x, by - 1, w, T.faint, T.raised, 48)
+    local half = math.floor(w / 2)
+    for r = 0, 2 do cv:sub(x + half, by + r, 1 + 4 + 16, T.faint, T.raised) end
+    cv:center(x, by + 1, half, "Cancel", T.accent, T.raised)
+    cv:region(x, by, half, 3, function() A.popup = nil end)
+    cv:center(x + half + 1, by + 1, w - half - 1, "Delete", T.danger, T.raised)
+    cv:region(x + half + 1, by, w - half - 1, 3, function() confirm_delete(s) end)
+end
+
 local function draw_sheet(lay)
     local p = A.popup
+    if p.confirm then return draw_confirm(lay) end
     local s = p.song
     local acts
     if p.qi then
@@ -777,17 +882,10 @@ local function draw_sheet(lay)
             { "Play Now", function() P.cmd("play", s) end },
             { "Play Next", function() P.enqueue(s, true); A.notify("Playing next: " .. s.title) end },
             { "Add to Up Next", function() P.enqueue(s); A.notify("Added to Up Next: " .. s.title) end },
+            { "Delete Song", function() A.popup = { song = s, confirm = true, t0 = U.epoch() }; animate(SHEET_MS + 50) end, true },
         }
     end
-    -- Dim everything behind the sheet.
-    local fg_dim = { [T.text] = T.faint, [T.accent] = T.faint, [T.good] = T.faint, [T.warn] = T.faint,
-        [T.dim] = T.raised, [T.faint] = T.raised, [T.sep] = T.side, [T.bg] = T.bg, [T.side] = T.bg, [T.raised] = T.side }
-    local bg_dim = { [T.side] = T.bg, [T.raised] = T.side, [T.text] = T.faint, [T.accent] = T.raised,
-        [T.good] = T.raised, [T.faint] = T.raised }
-    for _, c in ipairs(ART) do fg_dim[c] = T.raised; bg_dim[c] = T.raised end
-    cv:recolour(fg_dim, bg_dim)
-    -- Tapping outside the sheet closes it.
-    cv:region(1, 1, lay.w, lay.h, function() A.popup = nil end)
+    dim_behind(lay)
 
     local function act(fn) return function() A.popup = nil; fn() end end
     if not lay.wide then

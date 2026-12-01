@@ -112,7 +112,7 @@ local master_modules = {}
 for _, m in ipairs(shared) do master_modules[#master_modules + 1] = m end
 for _, name in ipairs({
     "master.util", "master.config", "master.keys", "master.library", "master.changer", "master.net",
-    "master.shuffle", "master.player", "master.ingest", "master.installer", "master.commands", "master.console",
+    "master.shuffle", "master.player", "master.ingest", "master.delete", "master.installer", "master.commands", "master.console",
     "master.ui.canvas", "shared.bigfont", "master.ui.app",
 }) do master_modules[#master_modules + 1] = mod(name) end
 master_modules[#master_modules + 1] = { "speaker_source",
