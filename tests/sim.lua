@@ -322,7 +322,7 @@ function Sim:make_speaker(name)
             local p = sp.pending
             sp.pending = nil
             sp.unplayed = false
-            sp.timeline[#sp.timeline + 1] = { start = start, pcm = p.pcm, vol = p.vol }
+            sp.timeline[#sp.timeline + 1] = { start = start, sent = sim.now, pcm = p.pcm, vol = p.vol }
             sp.client_end = start + #p.pcm / 48
             if sp.owner then sim:queue(sp.owner, "speaker_audio_empty", name) end
         end
@@ -813,7 +813,9 @@ function Sim:run_computers()
     repeat
         local progress = false
         for _, c in ipairs(self.computers) do
-            while c.alive and #c.queue > 0 do
+            -- c.busy_until: the computer is stuck behind other work (a busy server) and handles its
+            -- queued events late.
+            while c.alive and #c.queue > 0 and not (c.busy_until and self.now < c.busy_until) do
                 local ev = table.remove(c.queue, 1)
                 if c.filter == nil or c.filter == ev[1] or ev[1] == "terminate" then
                     self:resume(c, ev)
@@ -876,6 +878,55 @@ function Sim:run_until(fn, max_ms)
         self:step()
     end
     return fn()
+end
+
+---------------------------------------------------------------------------
+-- What a player hears from one speaker, following CC:Tweaked's client (SpeakerInstance, DfpwmStream)
+-- and Minecraft's sound engine:
+--   * Audio reaches the player `latency` ms after the server sends it. A stop does too, and cuts the
+--     sound and throws away anything buffered.
+--   * With no sound playing, a new one starts as the audio arrives (plus `start_delay(t)` ms, e.g. a
+--     client busy loading chunks) and plays it and anything already buffered.
+--   * While the sound plays, new audio is queued right after what it has.
+--   * Once the sound runs out it stops, but Minecraft only notices on its next client tick. Audio that
+--     arrives in between is buffered without being played, and only plays when the next audio arrives
+--     after that tick and starts a new sound.
+-- Returns the segments the player hears: { at = ms, pcm = samples, cut = ms or nil }.
+---------------------------------------------------------------------------
+function Sim.client_playback(sp, opts)
+    opts = opts or {}
+    local latency, phase = opts.latency or 50, opts.tick_phase or 20
+    local start_delay = opts.start_delay or function() return 0 end
+    local segs, sound, parked = {}, nil, {}
+    local function removal(play_end)
+        return math.floor((play_end - phase) / TICK + 1) * TICK + phase
+    end
+    for _, e in ipairs(sp.timeline) do
+        local r = (e.sent or e.stop) + latency
+        if sound and r >= removal(sound.play_end) then sound = nil end
+        if e.stop then
+            for i = #segs, 1, -1 do
+                local g = segs[i]
+                if g.at + #g.pcm / 48 <= r then break end
+                g.cut = math.max(g.at, math.min(g.cut or math.huge, r))
+            end
+            sound, parked = nil, {}
+        elseif not sound then
+            local at = r + start_delay(r)
+            parked[#parked + 1] = e.pcm
+            for _, pcm in ipairs(parked) do
+                segs[#segs + 1] = { at = at, pcm = pcm }
+                at = at + #pcm / 48
+            end
+            sound, parked = { play_end = at }, {}
+        elseif r < sound.play_end then
+            segs[#segs + 1] = { at = sound.play_end, pcm = e.pcm }
+            sound.play_end = sound.play_end + #e.pcm / 48
+        else
+            parked[#parked + 1] = e.pcm
+        end
+    end
+    return segs
 end
 
 Sim.MemFS = MemFS
