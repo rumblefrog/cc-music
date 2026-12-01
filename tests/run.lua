@@ -655,7 +655,40 @@ do
     type_line("stop")
     type_line("frobnicate")
     check(said('Unknown command "frobnicate"'), "unknown command is reported")
+    type_line("key set")
+    check(said("Usage: key  |  key set <key>"), "key set without a key shows the usage")
+    type_line("key set ZZZZ-YYYY-XXXX")
+    check(said("has its key built in"), "a master with a built-in key refuses key set")
+    check(sim:read_file(master, "/jukebox/secret") == KEY and master.boots == 1, "and keeps its key")
     check(master.alive and not master.crash, "master still running", master.crash)
+end
+
+print("\n[integration] speaker setup only keeps a key the master answers to")
+do
+    local function out_has(c, text)
+        for _, l in ipairs(c.output) do if l:find(text, 1, true) then return true end end
+        return false
+    end
+    local pretty = KEY:gsub("(%w%w%w%w%w)", "%1-"):gsub("%-$", ""):lower()
+    local spk = add_speaker(21, 1, speaker_generic)
+    spk.input = { "abc", "WRONGKEY99", "", pretty }
+    sim:boot(spk)
+    check(sim:run_until(function() return out_has(spk, "Too short") end, 1000), "a too-short key is refused")
+    check(sim:run_until(function() return out_has(spk, "Didn't hear the master") end, 15000),
+        "a wrong key is refused after listening for the master")
+    check(sim:read_file(spk, "/.jukebox/key") == nil, "and not saved")
+    check(sim:run_until(function() return out_has(spk, "Found the master") end, 40000), "the right key is heard")
+    check(sim:read_file(spk, "/.jukebox/key") == KEY, "and saved", sim:read_file(spk, "/.jukebox/key"))
+    check(sim:run_until(function()
+        for _, l in ipairs(master.output) do if l:find("New speaker #21", 1, true) then return true end end
+    end, 8000), "the new speaker checks in with the master")
+
+    local lone = sim:add_computer({ id = 22, label = "no-modem" })
+    sim:write_file(lone, "/startup.lua", speaker_generic)
+    lone.input = { KEY }
+    sim:boot(lone)
+    check(sim:run_until(function() return out_has(lone, "can't be checked") end, 1000) and
+        sim:read_file(lone, "/.jukebox/key") == KEY, "with no modem the key is saved unchecked")
 end
 
 print("\n[integration] 6x4 monitor (61x26): every screen reachable")
@@ -722,6 +755,36 @@ do
     sim2:queue(m2, "char", "k")
     sim2:run_for(1000)
     check(m2.alive and not m2.crash, "runs on a 51x19 screen with no drives or chests", m2.crash)
+end
+
+print("\n[integration] key set on a master without a built-in key")
+do
+    local sim3 = Sim.new()
+    local m3 = sim3:add_computer({ id = 3 })
+    sim3:write_file(m3, "/startup.lua", read("dist/jukebox.lua"))
+    sim3:attach(m3, "top", sim3:make_modem("top"))
+    sim3:attach(m3, "monitor_0", sim3:make_monitor("monitor_0", 61, 26))
+    sim3:attach_wired(m3)
+    sim3:start()
+    sim3:run_for(2000)
+    local first = sim3:read_file(m3, "/jukebox/secret")
+    check(first and #first == 20, "a keyless master makes its own key", first)
+    local new = "NEWK3-Y2345-6789A-BCDEF"
+    for ch in ("key set " .. new):gmatch(".") do sim3:queue(m3, "char", ch) end
+    sim3:queue(m3, "key", 257)
+    check(sim3:run_until(function() return m3.boots == 2 end, 5000), "key set restarts the master")
+    check(sim3:read_file(m3, "/jukebox/secret") == "NEWK3Y23456789ABCDEF", "with the new key",
+        sim3:read_file(m3, "/jukebox/secret"))
+    local s3 = sim3:add_computer({ id = 31 })
+    sim3:write_file(s3, "/startup.lua", speaker_generic)
+    sim3:write_file(s3, "/.jukebox/key", new)
+    sim3:attach(s3, "back", sim3:make_modem("back"))
+    sim3:attach(s3, "top", sim3:make_speaker("top"))
+    sim3:boot(s3)
+    check(sim3:run_until(function()
+        for _, l in ipairs(m3.output) do if l:find("New speaker #31", 1, true) then return true end end
+    end, 8000), "a speaker with the new key is heard")
+    check(m3.alive and not m3.crash, "master still running", m3.crash)
 end
 
 if os.getenv("DUMP") then

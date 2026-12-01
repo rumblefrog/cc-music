@@ -36,6 +36,8 @@ local function find_monitor(cfg)
     return best, best_name
 end
 
+local reboot_timer
+
 local function run()
     math.randomseed(os.epoch("utc") + os.getComputerID() * 7919)
     -- Song floppies live in drives on our network; never boot from them.
@@ -66,6 +68,18 @@ local function run()
         installer = function() return Inst.make(SPEAKER.source, secret) end,
         gps_disk = function() return Inst.make_gps() end,
         upload = function() I.kick() end,
+        set_key = function(text)
+            if BAKED_SECRET:sub(1, 2) ~= "@@" then
+                return nil, "This master has its key built in (build/jukebox.lua). Put the key in secret.txt, rebuild, and upload the new jukebox.lua instead."
+            end
+            local new = K.normalize(text or "")
+            if new == secret then return nil, "That is already the key." end
+            local ok, err = K.set(new)
+            if not ok then return nil, err end
+            U.log("Key changed; restarting in 3 seconds")
+            reboot_timer = os.startTimer(3)
+            return true
+        end,
     }
     A.actions, Con.actions = actions, actions
 
@@ -80,6 +94,13 @@ local function run()
         A.init(cfg, term, "term")
     end
     tasks[#tasks + 1] = A.task
+    tasks[#tasks + 1] = function()
+        -- A new key takes effect on a restart (it sets the channel and the signatures).
+        while true do
+            local _, id = os.pullEvent("timer")
+            if id == reboot_timer then os.reboot() end
+        end
+    end
     tasks[#tasks + 1] = function()
         while true do
             local ev = os.pullEvent()

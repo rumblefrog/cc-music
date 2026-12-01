@@ -2620,7 +2620,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
-    say("Other:     status, scan [full], upload, installer, gpsdisk, key")
+    say("Other:     status, scan [full], upload, installer, gpsdisk, key, key set <key>")
     say("<song> is words to search for, or a number from the last list. <spk> is an ID or name.")
     say("Up/Down recall earlier commands; Tab completes. 'help <command>' for more.")
 end)
@@ -2857,9 +2857,20 @@ def("gpsdisk", "gpsdisk", "Write a GPS host floppy.", function()
     local _, msg = Cmd.actions.gps_disk(); say(msg)
 end)
 
-def("key", "key", "Show the network key for 20 seconds.", function()
-    Cmd.actions.show_key(); say("Key shown at the top for 20 seconds")
-end)
+def("key", "key  |  key set <key>",
+    "Show the network key for 20 seconds, or replace it (e.g. a new master taking over old speakers).",
+    function(args, rest)
+        local sub = args[1] and args[1]:lower()
+        if not sub then
+            Cmd.actions.show_key(); say("Key shown at the top for 20 seconds")
+            return
+        end
+        if sub ~= "set" or not args[2] then return warn("Usage: key  |  key set <key>") end
+        local ok, err = Cmd.actions.set_key((rest:gsub("^%S+%s*", "")))
+        if not ok then return warn(err) end
+        say("Key changed. Restarting in 3 seconds to use it.")
+        say("Speakers set up with the old key won't hear this master: make a new installer floppy, or on each speaker run rm /.jukebox/key and reboot.")
+    end)
 
 Cmd.order = order
 
@@ -4561,7 +4572,7 @@ return A
 
 end
 __modules["speaker_source"] = function(...)
-return { build = "4a44a3a5", source = [[
+return { build = "345fd64c", source = [[
 -- Jukebox speaker
 -- Built from https://github.com/rumblefrog/cc-music by tools/build.lua. Do not edit; edit src/ instead.
 local __base_require = require
@@ -4899,7 +4910,7 @@ end
 local proto = require("shared.proto")
 local dfpwm = require("shared.dfpwm")
 
-local BUILD = "4a44a3a5"   -- replaced by the build script with a hash of this file
+local BUILD = "345fd64c"   -- replaced by the build script with a hash of this file
 local SECRET = "@@SECRET@@"         -- baked in by the build script / installer floppy (never sent over the air)
 local KEY_PATH = "/.jukebox/key"
 local TOL_MS = 120                  -- allowed drift before a speaker re-aligns
@@ -4928,16 +4939,74 @@ local function write_file(path, data)
     h.close()
 end
 
-local secret
-if SECRET:sub(1, 2) ~= "@@" then secret = SECRET else secret = read_file(KEY_PATH) end
-if not secret or secret == "" then
+--- Listen for up to `ms` for a message signed with `key`. The master sends a signed status beacon
+-- every 5 seconds, so hearing one proves the key is right. Returns true or false, or nil when there
+-- is no wireless modem to listen with.
+local function hears_master(key, ms)
+    local m
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "modem") and peripheral.call(name, "isWireless") then m = peripheral.wrap(name) end
+    end
+    if not m then return nil end
+    local c = proto.derive(key)
+    local was_open = m.isOpen(c.channel)
+    m.open(c.channel)
+    local timer = os.startTimer(ms / 1000)
+    local heard = false
+    while true do
+        local ev, a, ch, _, msg = os.pullEvent()
+        if ev == "timer" and a == timer then break end
+        if ev == "modem_message" and ch == c.channel then
+            local f = proto.parse(msg)
+            if f and f[1] ~= proto.HELLO and math.abs(f.t - epoch()) <= proto.MAX_SKEW and proto.verify(c, msg) then
+                heard = true
+                break
+            end
+        end
+    end
+    if not was_open then m.close(c.channel) end
+    return heard
+end
+
+--- First boot without a key: ask for it, and only keep it once the master is heard with it.
+local function ask_key()
     term.clear()
     term.setCursorPos(1, 1)
     print("Jukebox speaker setup")
-    print("Type the jukebox key shown on the master")
-    print("(master terminal: press K).")
-    write("Key: ")
-    secret = read():gsub("[^%w]", ""):upper()
+    print("Type the key shown on the master")
+    print("(type key on the master's screen).")
+    local key
+    while true do
+        write("Key: ")
+        local typed = read():gsub("[^%w]", ""):upper()
+        if typed ~= "" then key = typed end   -- just Enter: listen again with the same key
+        if key and #key < 8 then
+            print("Too short. The key is the letters and digits")
+            print("the master shows (dashes optional).")
+            key = nil
+        elseif key then
+            print("Listening for the master...")
+            local heard = hears_master(key, 12000)
+            if heard == nil then
+                print("No ender modem, so the key can't be checked.")
+                print("Saved it anyway.")
+                return key
+            elseif heard then
+                print("Found the master. Key saved.")
+                return key
+            end
+            print("Didn't hear the master with that key.")
+            print("Check the key, and that the master is on.")
+            print("Type the key again, or press Enter to")
+            print("listen again.")
+        end
+    end
+end
+
+local secret
+if SECRET:sub(1, 2) ~= "@@" then secret = SECRET else secret = read_file(KEY_PATH) end
+if not secret or secret:gsub("[^%w]", "") == "" then
+    secret = ask_key()
     write_file(KEY_PATH, secret)
 end
 secret = secret:gsub("[^%w]", ""):upper()
@@ -5275,6 +5344,8 @@ local function find_monitor(cfg)
     return best, best_name
 end
 
+local reboot_timer
+
 local function run()
     math.randomseed(os.epoch("utc") + os.getComputerID() * 7919)
     -- Song floppies live in drives on our network; never boot from them.
@@ -5305,6 +5376,18 @@ local function run()
         installer = function() return Inst.make(SPEAKER.source, secret) end,
         gps_disk = function() return Inst.make_gps() end,
         upload = function() I.kick() end,
+        set_key = function(text)
+            if BAKED_SECRET:sub(1, 2) ~= "@@" then
+                return nil, "This master has its key built in (build/jukebox.lua). Put the key in secret.txt, rebuild, and upload the new jukebox.lua instead."
+            end
+            local new = K.normalize(text or "")
+            if new == secret then return nil, "That is already the key." end
+            local ok, err = K.set(new)
+            if not ok then return nil, err end
+            U.log("Key changed; restarting in 3 seconds")
+            reboot_timer = os.startTimer(3)
+            return true
+        end,
     }
     A.actions, Con.actions = actions, actions
 
@@ -5319,6 +5402,13 @@ local function run()
         A.init(cfg, term, "term")
     end
     tasks[#tasks + 1] = A.task
+    tasks[#tasks + 1] = function()
+        -- A new key takes effect on a restart (it sets the channel and the signatures).
+        while true do
+            local _, id = os.pullEvent("timer")
+            if id == reboot_timer then os.reboot() end
+        end
+    end
     tasks[#tasks + 1] = function()
         while true do
             local ev = os.pullEvent()

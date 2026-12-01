@@ -79,6 +79,9 @@ Keyed builds only ever come from `lua tools/build.lua` on your own PC.
    `mv jukebox.lua startup.lua` and `reboot`.
 2. **Speakers**, any of:
    - Drag `build/speaker.lua` onto each speaker computer, `mv speaker.lua startup.lua`, `reboot`.
+     With the keyless `speaker.lua` it asks for the key once (type `key` on the master to see it).
+     It only saves the key after hearing the master sign a message with it, so a typo just asks
+     again. To give a speaker a different key later, run `rm /.jukebox/key` on it and reboot.
    - Or make an **installer floppy**: on the monitor open *Speakers* and tap *Installer disk*
      (or type `installer` on the master's screen). It uses an empty floppy from a drive or the chest. Put
      that floppy in a disk drive next to a new speaker computer and turn the computer on; it installs
@@ -187,7 +190,8 @@ the master computer and type; the jukebox keeps running while you do. `help` lis
 | `pos <spk> <x> <y> <z>`, `pos <spk> clear` | Type a position for a speaker without GPS. |
 | `forget <spk>`, `update [spk]`, `resync` | Speaker upkeep. |
 | `upload` | Songs waiting in `/upload` (and why), and try filing them onto floppies now. |
-| `status`, `scan [full]`, `installer`, `gpsdisk`, `key` | Everything else that used to be a key. |
+| `status`, `scan [full]`, `installer`, `gpsdisk` | Everything else that used to be a key. |
+| `key`, `key set <key>` | Show the network key for 20 seconds, or replace it, for example so a new master computer takes over the old speakers. The master restarts to use it. A master installed from `build/jukebox.lua` has its key built in and refuses: change `secret.txt` and rebuild. |
 
 `<spk>` is a speaker's ID (`12` or `#12`), its name, or a unique part of its name. Put a name with
 spaces in quotes when more words follow it: `rename "back porch" Porch`. Up and Down recall earlier
