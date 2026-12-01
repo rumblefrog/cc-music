@@ -846,11 +846,22 @@ function Sim:step()
         self.timers[id] = nil
         self:queue(t.c, "timer", id)
     end
+    -- A speaker with `early` set ticks before computers react to this tick's events, so audio queued
+    -- from a timer goes out a tick later. On a real server, computers run on their own threads and
+    -- race the server thread's block entity ticks; either order happens.
+    for _, sp in ipairs(self.speakers) do if sp.early then sp.tick() end end
     self:run_computers()
     for _, d in ipairs(self.drives) do d.tick() end
-    for _, sp in ipairs(self.speakers) do sp.tick() end
+    for _, sp in ipairs(self.speakers) do if not sp.early then sp.tick() end end
     self:run_computers()
     if self.on_tick then self.on_tick(self) end
+end
+
+--- The server thread stalls for `ms` (a lag spike): nothing ticks, so no timers fire and speakers
+-- send no audio, while the wall clock (os.epoch) moves on. Timers count ticks, so they come due later.
+function Sim:freeze(ms)
+    self.now = self.now + ms
+    for _, t in pairs(self.timers) do t.at = t.at + ms end
 end
 
 function Sim:run_for(ms)
