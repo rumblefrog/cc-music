@@ -224,7 +224,9 @@ numbered without gaps, and a song only goes in once.
 - **Spotify.** spotdl reads the playlist from Spotify and downloads the
   matching audio from YouTube Music. If it is rate limited, create a free app at
   developer.spotify.com and pass its client ID and secret through
-  `SPOTDL_ARGS`. Private playlists need `--user-auth`.
+  `SPOTDL_ARGS`. Private playlists need `--user-auth`. Songs spotdl can't find
+  or download are listed as `not downloaded` and skipped; the rest of the
+  playlist is still converted.
 - **Loudness.** Normalising keeps songs at a similar volume, which matters
   when many speakers play together. Use `--no-normalize` to turn it off.
 

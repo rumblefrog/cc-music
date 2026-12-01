@@ -95,6 +95,9 @@ esac
 STUB
 
 # ---- stub spotdl --------------------------------------------------------
+# Like the real one, it strips leading dots from every folder in --output
+# ("upload/.tmp.X/a.opus" becomes "upload/tmp.X/a.opus"), lists every song in
+# the --save-file (including ones it couldn't download) and fills --archive.
 cat > "$WORK/bin/spotdl" <<'STUB'
 #!/usr/bin/env bash
 out=""; save=""; archive=""
@@ -103,19 +106,34 @@ while [ $# -gt 0 ]; do
     --output) out="$2"; shift 2 ;;
     --save-file) save="$2"; shift 2 ;;
     --archive) archive="$2"; shift 2 ;;
-    --format|--bitrate) shift 2 ;;
+    --format|--bitrate|--threads) shift 2 ;;
     *) shift ;;
   esac
 done
-dir=$(dirname "$out")
+spotdl_path() { # template id -> path the way spotdl cleans it
+  local p="${1//\{track-id\}/$2}" part res=""
+  p="${p//\{output-ext\}/opus}"
+  local IFS=/
+  for part in $p; do
+    case "$part" in ''|.|..) ;; *) part=$(printf '%s' "$part" | sed -E 's/^[.*]+//; s/[.*$]+$//') ;; esac
+    res="${res:+$res/}$part"
+  done
+  case "$p" in /*) res="/$res" ;; esac
+  printf '%s' "$res"
+}
 recs="[]"
-for sid in spTrack0001 spTrack0002; do
+for sid in spTrack0001 spTrack0002 spTrack0003; do
   url="https://open.spotify.com/track/$sid"
   grep -qx "$url" "$archive" 2>/dev/null && continue
-  ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i "sine=frequency=550:duration=4" -c:a libopus "$dir/$sid.opus"
   recs=$(printf '%s' "$recs" | jq --arg s "$sid" --arg u "$url" \
     '. + [{name: ("Song " + $s), artists: ["Artist A", "Artist B"], artist: "Artist A",
            album_name: "Album X", song_id: $s, url: $u, duration: 4}]')
+  if [ "$sid" = spTrack0003 ]; then
+    echo "LookupError: No results found for song: Artist A - Song $sid" >&2; continue
+  fi
+  f=$(spotdl_path "$out" "$sid"); mkdir -p "$(dirname "$f")"
+  ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i "sine=frequency=550:duration=4" -c:a libopus "$f"
+  echo "$url" >> "$archive"
 done
 printf '%s' "$recs" > "$save"
 STUB
@@ -137,13 +155,14 @@ tone "$WORK/in/Some Band - Local Song.wav" 3
 tone "$WORK/in/tagged.mp3" 3 440 -metadata title="Tagged Title" -metadata artist="Tagged Artist" -metadata album="LP"
 tone "$WORK/in/hyphens.mp3" 2 440 -metadata title="The Boxer - Live" -metadata artist="Simon - Garfunkel"
 tone "$WORK/in/notitle.mp3" 2 500 -metadata title="Song - Part 2"
+tone "$WORK/in/4so0Wek9Ig1p6.opus" 2 450 -ar 48000 -c:a libopus -metadata title="Opus Song" -metadata artist="Opus A;Opus B"
 tone "$WORK/in/long.wav" 130
 printf '# comment\n\nhttps://www.youtube.com/watch?v=vidAAAAAAA1\n' > "$WORK/in/list.txt"
 run "https://www.youtube.com/playlist?list=PL1" "beyonce halo" \
     "https://open.spotify.com/playlist/xyz" "$WORK/in/Some Band - Local Song.wav" "$WORK/in/tagged.mp3" \
-    "$WORK/in/hyphens.mp3" "$WORK/in/notitle.mp3"
+    "$WORK/in/hyphens.mp3" "$WORK/in/notitle.mp3" "$WORK/in/4so0Wek9Ig1p6.opus"
 rc=$?; check "exits 0" '[ $rc -eq 0 ]'
-check "9 songs written" '[ "$(songs)" = 9 ]'
+check "10 songs written" '[ "$(songs)" = 10 ]'
 check "no library or manifest files" '[ -z "$(find "$OUT" -type f ! -name "*.dfpwm")" ]'
 check "youtube title cleaned + artist split" 'has "Rick Astley__Never Gonna Give You Up.dfpwm"'
 check "youtube music track/artist used" 'has "Daft Punk__One More Time.dfpwm"'
@@ -153,18 +172,21 @@ check "local file name split" 'has "Some Band__Local Song.dfpwm"'
 check "local tags read" 'has "Tagged Artist__Tagged Title.dfpwm"'
 check "hyphens in artist and title kept" 'has "Simon - Garfunkel__The Boxer - Live.dfpwm"'
 check "no artist, hyphen in title: leading __" 'has "__Song - Part 2.dfpwm"'
+check "opus tags (on the stream) read, several artists joined" 'has "Opus A, Opus B__Opus Song.dfpwm"'
 check "bytes = 6000/sec" '[ "$(size_of "Beyoncé__Halo.dfpwm")" -gt 24000 ] && [ "$(size_of "Beyoncé__Halo.dfpwm")" -le 30000 ]'
-check "songs are in drop-001" '[ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 9 ]'
+check "songs are in drop-001" '[ "$(ls "$OUT/drop-001" | wc -l | tr -d " ")" = 10 ]'
 check "temp files cleaned up" '[ -z "$(ls -A "$OUT" | grep -v "^drop-")" ]'
+check "spotify song spotdl couldn't download: skipped, not a failure" \
+  '! has "*spTrack0003*" && [ $rc -eq 0 ]'
 
 echo "convert: songs already in a drop folder are skipped"
 run "$WORK/in/list.txt" "https://open.spotify.com/album/abc" "$WORK/in/tagged.mp3"
-check "still 9 songs" '[ "$(songs)" = 9 ]'
+check "still 10 songs" '[ "$(songs)" = 10 ]'
 check "no new drop folder" '[ ! -d "$OUT/drop-002" ]'
 
 echo "convert: too-long songs are skipped"
 run --max-minutes 2 "$WORK/in/long.wav"
-check "long song skipped" '[ "$(songs)" = 9 ]'
+check "long song skipped" '[ "$(songs)" = 10 ]'
 
 echo "convert: drop folders stay under the limits"
 OUT="$WORK/small"
