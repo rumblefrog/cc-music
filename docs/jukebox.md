@@ -94,8 +94,9 @@ ever touch the speakers once.
 ## Adding songs
 
 Use `tools/convert/ccm-convert.sh` to turn YouTube/Spotify/local audio into DFPWM (see
-`tools/convert/README.md`). It writes `Artist__Title.dfpwm` files into drop folders, each one
-drag-and-drop's worth (up to 32 files, under 16 MB). [docs/upload.md](upload.md) has the upload limits.
+`tools/convert/README.md`), or the `ghcr.io/rumblefrog/cc-music-convert` Docker image, which needs
+nothing else installed: `docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert <inputs>`.
+Either way it writes `Artist__Title.dfpwm` files into drop folders, each one drag-and-drop's worth (up to 32 files, under 16 MB). [docs/upload.md](upload.md) has the upload limits.
 
 - **Drop them on the master.** Right-click the master computer and drop all the files of one drop
   folder onto its screen. That's it. The master:

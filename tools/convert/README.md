@@ -9,6 +9,62 @@ It runs on your own machine, since the server has HTTP disabled.
 
 ## Install
 
+The easiest way is Docker: the image below has everything in it, so there is
+nothing else to install. To run the script directly instead, see
+[Without Docker](#without-docker).
+
+### With Docker
+
+Run this from the folder where you want the `upload/` folder to go:
+
+```sh
+docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert "daft punk one more time"
+```
+
+Everything after the image name is passed to the script as is: options, URLs,
+search terms, files and `.txt` lists, exactly as in the examples below. The
+image has ffmpeg, jq, yt-dlp (with deno, which it needs for YouTube) and spotdl,
+for amd64 and arm64 (Apple Silicon, Raspberry Pi).
+
+To type less, make an alias (single quotes, so `$PWD` is read each time):
+
+```sh
+alias ccm-convert='docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert'
+ccm-convert --trim "https://www.youtube.com/playlist?list=PL..."
+```
+
+On Windows, use `-v "${PWD}:/work"` in PowerShell or `-v "%cd%:/work"` in
+cmd.
+
+Things to know:
+
+- **Only the current folder is visible.** It is mounted at `/work`, and songs
+  go to `./upload` inside it. Local files and lists have to be in that folder
+  and be given as relative paths (`music/album/`, not `~/Music/album/`). For a
+  folder somewhere else, mount it too:
+  `docker run --rm -it -v "$PWD:/work" -v ~/Music:/music:ro ghcr.io/rumblefrog/cc-music-convert /music/album/`.
+- **The files are yours.** On Linux the container runs the script as the user
+  and group that own the current folder, so `upload/` isn't owned by root. To
+  pick the user yourself, add `--user "$(id -u):$(id -g)"`. Docker Desktop
+  (macOS, Windows), rootless Docker and Podman take care of this on their own.
+- **Downloader options** go in as environment variables:
+  `-e YTDLP_ARGS="--cookies cookies.txt"` or
+  `-e SPOTDL_ARGS="--client-id ID --client-secret SECRET"`.
+  `--cookies-from-browser` can't see your browser from inside the container;
+  export a `cookies.txt` into the current folder and use `--cookies` instead.
+- **Keep it fresh.** YouTube changes often and old yt-dlp versions stop
+  working. The image is rebuilt every week with the newest yt-dlp, so if
+  downloads start failing, run `docker pull ghcr.io/rumblefrog/cc-music-convert`
+  first.
+- `-it` gives coloured output and lets Ctrl-C stop a run cleanly. Leave it out
+  when running from a script.
+
+Tags: `latest` follows `main`, `sha-<commit>` pins one build, and release tags
+like `v1.2.3` publish `1.2.3` and `1.2`. To build the image yourself:
+`docker build -t cc-music-convert tools/convert`.
+
+### Without Docker
+
 You need bash, `ffmpeg` 5.0 or newer (for the DFPWM encoder) and `jq`. Add
 `yt-dlp` for YouTube and `spotdl` for Spotify.
 
@@ -32,6 +88,9 @@ cd tools/convert
 ./ccm-convert.sh ~/Music/some-album/           # local files
 ./ccm-convert.sh my-songs.txt                  # one input per line
 ```
+
+With Docker, use the `ccm-convert` alias from above (or the full
+`docker run ...` command) in place of `./ccm-convert.sh`, from any folder.
 
 Songs land in `./upload` (change it with `-o DIR` or `CCM_OUT=DIR`), split
 into drop folders:

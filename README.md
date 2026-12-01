@@ -22,6 +22,16 @@ Docs:
 - [docs/upload.md](docs/upload.md): getting songs onto the server without HTTP
 - [tools/convert/README.md](tools/convert/README.md): YouTube/Spotify/local files to DFPWM, ready to drop
 
+Converting songs needs nothing but Docker. This puts DFPWM files in `./upload/drop-NNN/`, ready to
+drag onto the master:
+
+```sh
+docker run --rm -it -v "$PWD:/work" ghcr.io/rumblefrog/cc-music-convert "daft punk one more time"
+```
+
+It takes the same inputs as the script: YouTube or Spotify links, search terms, and audio files or
+folders inside the current folder. See [tools/convert/README.md](tools/convert/README.md#with-docker).
+
 Quick start:
 
 ```sh
