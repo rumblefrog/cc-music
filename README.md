@@ -3,7 +3,7 @@
 A synchronized, multi-room jukebox for CC:Tweaked (built for the ATM10 modpack on a server with HTTP
 disabled).
 
-![The jukebox on a 6x4 advanced monitor, playing a song](docs/screenshots/6x4/now-playing.png)
+![The jukebox on an 8x6 advanced monitor, playing a song](docs/screenshots/8x6/now-playing.png)
 
 - One master computer with an advanced monitor touch UI: library, search, queue, seek,
   shuffle/repeat, per-speaker volume.
