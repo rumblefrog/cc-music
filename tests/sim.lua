@@ -728,7 +728,12 @@ local function build_env(sim, c)
     end
     env.write = function(s) c.output[#c.output + 1] = tostring(s) end
     env.printError = env.print
-    env.read = function() return c.input or "" end
+    env.read = function()
+        -- c.input: one line, or a list of lines typed one per read() (blocks once they run out).
+        if type(c.input) ~= "table" then return c.input or "" end
+        if #c.input > 0 then return table.remove(c.input, 1) end
+        while true do coroutine.yield("__never__") end
+    end
     env.require = function(n) error("module '" .. n .. "' not found", 2) end
     env.bit32 = bit32
     env._HOST = "sim"

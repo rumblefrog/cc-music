@@ -151,7 +151,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
-    say("Other:     status, scan [full], upload, installer, gpsdisk, key")
+    say("Other:     status, scan [full], upload, installer, gpsdisk, key, key set <key>")
     say("<song> is words to search for, or a number from the last list. <spk> is an ID or name.")
     say("Up/Down recall earlier commands; Tab completes. 'help <command>' for more.")
 end)
@@ -388,9 +388,20 @@ def("gpsdisk", "gpsdisk", "Write a GPS host floppy.", function()
     local _, msg = Cmd.actions.gps_disk(); say(msg)
 end)
 
-def("key", "key", "Show the network key for 20 seconds.", function()
-    Cmd.actions.show_key(); say("Key shown at the top for 20 seconds")
-end)
+def("key", "key  |  key set <key>",
+    "Show the network key for 20 seconds, or replace it (e.g. a new master taking over old speakers).",
+    function(args, rest)
+        local sub = args[1] and args[1]:lower()
+        if not sub then
+            Cmd.actions.show_key(); say("Key shown at the top for 20 seconds")
+            return
+        end
+        if sub ~= "set" or not args[2] then return warn("Usage: key  |  key set <key>") end
+        local ok, err = Cmd.actions.set_key((rest:gsub("^%S+%s*", "")))
+        if not ok then return warn(err) end
+        say("Key changed. Restarting in 3 seconds to use it.")
+        say("Speakers set up with the old key won't hear this master: make a new installer floppy, or on each speaker run rm /.jukebox/key and reboot.")
+    end)
 
 Cmd.order = order
 

@@ -37,16 +37,74 @@ local function write_file(path, data)
     h.close()
 end
 
-local secret
-if SECRET:sub(1, 2) ~= "@@" then secret = SECRET else secret = read_file(KEY_PATH) end
-if not secret or secret == "" then
+--- Listen for up to `ms` for a message signed with `key`. The master sends a signed status beacon
+-- every 5 seconds, so hearing one proves the key is right. Returns true or false, or nil when there
+-- is no wireless modem to listen with.
+local function hears_master(key, ms)
+    local m
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.hasType(name, "modem") and peripheral.call(name, "isWireless") then m = peripheral.wrap(name) end
+    end
+    if not m then return nil end
+    local c = proto.derive(key)
+    local was_open = m.isOpen(c.channel)
+    m.open(c.channel)
+    local timer = os.startTimer(ms / 1000)
+    local heard = false
+    while true do
+        local ev, a, ch, _, msg = os.pullEvent()
+        if ev == "timer" and a == timer then break end
+        if ev == "modem_message" and ch == c.channel then
+            local f = proto.parse(msg)
+            if f and f[1] ~= proto.HELLO and math.abs(f.t - epoch()) <= proto.MAX_SKEW and proto.verify(c, msg) then
+                heard = true
+                break
+            end
+        end
+    end
+    if not was_open then m.close(c.channel) end
+    return heard
+end
+
+--- First boot without a key: ask for it, and only keep it once the master is heard with it.
+local function ask_key()
     term.clear()
     term.setCursorPos(1, 1)
     print("Jukebox speaker setup")
-    print("Type the jukebox key shown on the master")
-    print("(master terminal: press K).")
-    write("Key: ")
-    secret = read():gsub("[^%w]", ""):upper()
+    print("Type the key shown on the master")
+    print("(type key on the master's screen).")
+    local key
+    while true do
+        write("Key: ")
+        local typed = read():gsub("[^%w]", ""):upper()
+        if typed ~= "" then key = typed end   -- just Enter: listen again with the same key
+        if key and #key < 8 then
+            print("Too short. The key is the letters and digits")
+            print("the master shows (dashes optional).")
+            key = nil
+        elseif key then
+            print("Listening for the master...")
+            local heard = hears_master(key, 12000)
+            if heard == nil then
+                print("No ender modem, so the key can't be checked.")
+                print("Saved it anyway.")
+                return key
+            elseif heard then
+                print("Found the master. Key saved.")
+                return key
+            end
+            print("Didn't hear the master with that key.")
+            print("Check the key, and that the master is on.")
+            print("Type the key again, or press Enter to")
+            print("listen again.")
+        end
+    end
+end
+
+local secret
+if SECRET:sub(1, 2) ~= "@@" then secret = SECRET else secret = read_file(KEY_PATH) end
+if not secret or secret:gsub("[^%w]", "") == "" then
+    secret = ask_key()
     write_file(KEY_PATH, secret)
 end
 secret = secret:gsub("[^%w]", ""):upper()
