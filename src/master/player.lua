@@ -356,6 +356,38 @@ function handlers.resync()
     if P.state == "playing" then handlers.seek(P.position()) end
 end
 
+-- A song is being deleted (it is already out of the library). If it is playing, or its audio is
+-- already being sent because it is up next, let go of it: its file must be closed before it can be
+-- deleted. Playing, the music moves on to the next song; paused, it stops.
+function handlers.release(id)
+    local streaming = false
+    for _, s in ipairs(segs) do
+        if s.song.id == id then streaming = true; s.from_queue = false end -- never back into Up Next
+    end
+    if P.current and P.current.id == id then
+        local playing = P.state == "playing" or P.state == "loading"
+        local up = #segs >= 2 and segs[#segs] or nil
+        local song, fq
+        if playing and up and up.song.id ~= id then
+            song, fq = up.song, up.from_queue
+            up.from_queue = false
+        end
+        drop_all()
+        -- Not current any more: it stays out of history, and Repeat One can't pick it again.
+        P.current = nil
+        P.paused_pos = 0
+        P.state = "stopped"
+        if playing then
+            if not song then song, fq = take_next() end
+            if song then start_song(song, 0, nil, fq) end
+        end
+        P.save()
+    elseif streaming then
+        -- It was lined up after the current song: take it back and carry on with the current one.
+        handlers.seek(P.position())
+    end
+end
+
 function P.cmd(name, ...)
     cmds[#cmds + 1] = { name, table.pack(...) }
     wake()
@@ -411,6 +443,28 @@ function P.shuffle_queue()
     changed()
 end
 
+--- Is the song playing, paused, or in Up Next? Returns "current", "queued" or nil.
+function P.uses(id)
+    if P.current and P.current.id == id then return "current" end
+    for _, e in ipairs(P.queue) do if e.id == id then return "queued" end end
+    return nil
+end
+
+--- Let go of a song that is being deleted: out of Up Next and history now, and off the speakers
+-- on the player task. Queues "jb_released" with the id once its file is closed.
+function P.release(id)
+    local q = {}
+    for _, e in ipairs(P.queue) do if e.id ~= id then q[#q + 1] = e end end
+    P.queue = q
+    local h = {}
+    for _, x in ipairs(P.history) do if x ~= id then h[#h + 1] = x end end
+    P.history = h
+    plan_ahead()
+    P.save()
+    changed()
+    P.cmd("release", id)
+end
+
 function P.set_volume(v)
     P.volume = U.clamp(math.floor(v * 10 + 0.5) / 10, 0, 3)
     P.save()
@@ -450,6 +504,7 @@ function P.task()
             local c = table.remove(cmds, 1)
             local ok, err = pcall(handlers[c[1]], table.unpack(c[2], 1, c[2].n))
             if not ok then U.log("Player error (%s): %s", c[1], tostring(err)) end
+            if c[1] == "release" then os.queueEvent("jb_released", c[2][1]) end
             changed()
         end
         if P.state == "playing" then

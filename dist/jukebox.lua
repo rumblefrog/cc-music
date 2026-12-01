@@ -652,6 +652,42 @@ function L.set_disk(label, songs, free, capacity)
     L.save()
 end
 
+--- Take a song out of the index: every record of `file` on floppy `label` (a rescan may have made a
+-- new record for it). The other songs keep their records. `free` updates the floppy's free space.
+function L.remove_file(label, file, free)
+    local keep, n = {}, 0
+    for _, s in ipairs(L.songs) do
+        if s.disk == label and s.file == file then
+            n = n + 1
+            if L.by_id[s.id] == s then L.by_id[s.id] = nil end
+        else
+            keep[#keep + 1] = s
+        end
+    end
+    L.songs = keep
+    local d = L.disks[label]
+    if d then
+        d.songs = math.max(0, (d.songs or n) - n)
+        if free then d.free = free end
+    end
+    touch()
+    L.save()
+    return n
+end
+
+--- Put a song record back (a delete that failed).
+function L.restore(song)
+    for _, s in ipairs(L.songs) do
+        if s.disk == song.disk and s.file == song.file then return end
+    end
+    L.songs[#L.songs + 1] = song
+    L.by_id[song.id] = song
+    local d = L.disks[song.disk]
+    if d then d.songs = (d.songs or 0) + 1 end
+    touch()
+    L.save()
+end
+
 function L.forget_disk(label)
     L.set_disk(label, {}, nil, nil)
     L.disks[label] = nil
@@ -1882,6 +1918,38 @@ function handlers.resync()
     if P.state == "playing" then handlers.seek(P.position()) end
 end
 
+-- A song is being deleted (it is already out of the library). If it is playing, or its audio is
+-- already being sent because it is up next, let go of it: its file must be closed before it can be
+-- deleted. Playing, the music moves on to the next song; paused, it stops.
+function handlers.release(id)
+    local streaming = false
+    for _, s in ipairs(segs) do
+        if s.song.id == id then streaming = true; s.from_queue = false end -- never back into Up Next
+    end
+    if P.current and P.current.id == id then
+        local playing = P.state == "playing" or P.state == "loading"
+        local up = #segs >= 2 and segs[#segs] or nil
+        local song, fq
+        if playing and up and up.song.id ~= id then
+            song, fq = up.song, up.from_queue
+            up.from_queue = false
+        end
+        drop_all()
+        -- Not current any more: it stays out of history, and Repeat One can't pick it again.
+        P.current = nil
+        P.paused_pos = 0
+        P.state = "stopped"
+        if playing then
+            if not song then song, fq = take_next() end
+            if song then start_song(song, 0, nil, fq) end
+        end
+        P.save()
+    elseif streaming then
+        -- It was lined up after the current song: take it back and carry on with the current one.
+        handlers.seek(P.position())
+    end
+end
+
 function P.cmd(name, ...)
     cmds[#cmds + 1] = { name, table.pack(...) }
     wake()
@@ -1937,6 +2005,28 @@ function P.shuffle_queue()
     changed()
 end
 
+--- Is the song playing, paused, or in Up Next? Returns "current", "queued" or nil.
+function P.uses(id)
+    if P.current and P.current.id == id then return "current" end
+    for _, e in ipairs(P.queue) do if e.id == id then return "queued" end end
+    return nil
+end
+
+--- Let go of a song that is being deleted: out of Up Next and history now, and off the speakers
+-- on the player task. Queues "jb_released" with the id once its file is closed.
+function P.release(id)
+    local q = {}
+    for _, e in ipairs(P.queue) do if e.id ~= id then q[#q + 1] = e end end
+    P.queue = q
+    local h = {}
+    for _, x in ipairs(P.history) do if x ~= id then h[#h + 1] = x end end
+    P.history = h
+    plan_ahead()
+    P.save()
+    changed()
+    P.cmd("release", id)
+end
+
 function P.set_volume(v)
     P.volume = U.clamp(math.floor(v * 10 + 0.5) / 10, 0, 3)
     P.save()
@@ -1976,6 +2066,7 @@ function P.task()
             local c = table.remove(cmds, 1)
             local ok, err = pcall(handlers[c[1]], table.unpack(c[2], 1, c[2].n))
             if not ok then U.log("Player error (%s): %s", c[1], tostring(err)) end
+            if c[1] == "release" then os.queueEvent("jb_released", c[2][1]) end
             changed()
         end
         if P.state == "playing" then
@@ -2353,6 +2444,83 @@ end
 return I
 
 end
+__modules["master.delete"] = function(...)
+-- Deleting songs. A song is a file on a floppy, so deleting one means loading that floppy and
+-- deleting the file. In order:
+--   1. The song leaves the library index at once, so nothing new picks it (search, autoplay).
+--   2. The player lets go of it: out of Up Next and history, and if it is playing or lined up next
+--      the stream is closed (the music moves on to the next song).
+--   3. The floppy is loaded from its chest (or found in a drive) and the file deleted.
+-- If the floppy can't be reached or the file won't go, the song is put back in the library.
+local U = require("master.util")
+local L = require("master.library")
+local Ch = require("master.changer")
+local P = require("master.player")
+
+local D = {}
+local jobs = {}
+D.current = nil   -- song being deleted now
+
+--- Delete `song` in the background. done(ok, err) is called when it has finished.
+function D.request(song, done)
+    if D.current == song then return end
+    for _, j in ipairs(jobs) do if j.song == song then return end end
+    jobs[#jobs + 1] = { song = song, done = done }
+    os.queueEvent("jb_delete")
+end
+
+-- Wait until the player has closed the song's file (or give up after a while).
+local function wait_released(id)
+    local t = os.startTimer(10)
+    while true do
+        local ev, a = os.pullEvent()
+        if ev == "jb_released" and a == id then return true end
+        if ev == "timer" and a == t then return false end
+    end
+end
+
+local function delete(song)
+    local label, file = song.disk, song.file
+    L.remove_file(label, file)
+    P.release(song.id)
+    if not wait_released(song.id) then U.log("Delete: the player did not answer; deleting anyway") end
+
+    local d, err = Ch.ensure(label, { lock = true })
+    if not d then return false, err end
+    local path = fs.combine(d.mount, file)
+    local ok, e = pcall(function() if fs.exists(path) then fs.delete(path) end end)
+    local gone = not fs.exists(path)
+    local okf, free = pcall(fs.getFreeSpace, d.mount)
+    Ch.unlock(d)
+    if not ok or not gone then return false, e or "the file is still there" end
+    -- Again: a scan may have read the floppy in the meantime. Also records the space freed.
+    L.remove_file(label, file, okf and free or nil)
+    U.log("Deleted %s from %s", file, label)
+    return true
+end
+
+function D.task()
+    while true do
+        while #jobs > 0 do
+            local job = table.remove(jobs, 1)
+            D.current = job.song
+            local ok, res, err = pcall(delete, job.song)
+            D.current = nil
+            if not ok then res, err = false, res end
+            if not res then
+                L.restore(job.song)
+                U.log("Couldn't delete %s: %s", job.song.file, tostring(err))
+            end
+            if job.done then pcall(job.done, res, err) end
+            U.changed("library")
+        end
+        os.pullEvent("jb_delete")
+    end
+end
+
+return D
+
+end
 __modules["master.installer"] = function(...)
 -- Speaker installer floppy. Put the floppy in a disk drive next to a new speaker computer and turn it
 -- on: the computer installs the speaker program (with the key baked in) and starts playing. The same
@@ -2505,12 +2673,14 @@ local L = require("master.library")
 local P = require("master.player")
 local N = require("master.net")
 local I = require("master.ingest")
+local Del = require("master.delete")
 
 local Cmd = {}
 Cmd.actions = {}                         -- rescan / installer / gps_disk / show_key (set by main and console)
 Cmd.out = function(text, colour) end     -- set by the console
 local results = {}                       -- songs listed by the last find / queue, for "play 3"
 local results_are_queue = false          -- true when results came from "queue" (numbers = queue slots)
+local to_delete = nil                    -- song "delete" asked about; "yes" deletes it
 
 local function say(fmt, ...)
     Cmd.out(select("#", ...) > 0 and fmt:format(...) or fmt)
@@ -2647,7 +2817,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
         return
     end
     say("Playback:  play [song], pause, skip, prev, stop, seek m:ss, vol 0-100")
-    say("Songs:     find <words>, add <song>, next <song>, queue, remove <n>, clear")
+    say("Songs:     find <words>, add <song>, next <song>, queue, remove <n>, clear, delete <song>")
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
@@ -2752,6 +2922,18 @@ def("queue", "queue", "List Up Next. Then: play 2, remove 2.", function()
     say("Up Next (%d):", #songs)
     list_songs(songs, 15)
     results_are_queue = true
+end)
+
+def("delete", "delete <song>", "Delete a song from its floppy for good. Asks first: type yes to go ahead.", function(args)
+    local s, err = find_song(args)
+    if not s then return warn(err) end
+    say("Delete %s - %s from floppy %s? This can't be undone.", s.title,
+        s.artist ~= "" and s.artist or "Unknown Artist", tostring(s.disk))
+    local use = P.uses(s.id)
+    if use == "current" then say("It's the current song: the music moves on (or stops, if paused).")
+    elseif use == "queued" then say("It also comes out of Up Next.") end
+    say("Type yes to delete it, anything else to keep it.")
+    to_delete = s
 end)
 
 def("remove", "remove <n>", "Remove song n from Up Next (numbers from: queue).", function(args)
@@ -2909,6 +3091,18 @@ Cmd.order = order
 ---------------------------------------------------------------------------
 function Cmd.run(line)
     local words = Cmd.split(line)
+    local pending = to_delete
+    to_delete = nil
+    if pending and #words == 1 and (words[1]:lower() == "yes" or words[1]:lower() == "y") then
+        if not L.by_id[pending.id] then return warn("%s is no longer in the library", pending.title) end
+        say("Deleting %s...", pending.title)
+        Del.request(pending, function(ok, err)
+            if ok then say("Deleted %s - %s", pending.title, pending.artist)
+            else warn("Couldn't delete %s: %s", pending.title, tostring(err)) end
+        end)
+        return
+    end
+    if pending then say("Kept %s", pending.title) end
     if #words == 0 then return end
     local name = words[1]:lower()
     name = alias[name] or name
@@ -3398,6 +3592,7 @@ local P = require("master.player")
 local N = require("master.net")
 local Ch = require("master.changer")
 local I = require("master.ingest")
+local Del = require("master.delete")
 local Canvas = require("master.ui.canvas")
 local BIG = require("shared.bigfont")
 
@@ -4147,8 +4342,112 @@ end
 ---------------------------------------------------------------------------
 -- Action sheet
 ---------------------------------------------------------------------------
+-- Dim everything behind a sheet or dialog. Tapping outside it closes it.
+local function dim_behind(lay)
+    local fg_dim = { [T.text] = T.faint, [T.accent] = T.faint, [T.good] = T.faint, [T.warn] = T.faint,
+        [T.danger] = T.faint, [T.dim] = T.raised, [T.faint] = T.raised, [T.sep] = T.side, [T.bg] = T.bg,
+        [T.side] = T.bg, [T.raised] = T.side }
+    local bg_dim = { [T.side] = T.bg, [T.raised] = T.side, [T.text] = T.faint, [T.accent] = T.raised,
+        [T.good] = T.raised, [T.faint] = T.raised }
+    for _, c in ipairs(ART) do fg_dim[c] = T.raised; bg_dim[c] = T.raised end
+    cv:recolour(fg_dim, bg_dim)
+    cv:region(1, 1, lay.w, lay.h, function() A.popup = nil end)
+end
+
+-- Words of s in lines of at most n characters.
+local function wrap(s, n)
+    local lines, line = {}, ""
+    for word in s:gmatch("%S+") do
+        if line == "" then line = word
+        elseif #line + 1 + #word <= n then line = line .. " " .. word
+        else lines[#lines + 1] = line; line = word end
+    end
+    if line ~= "" then lines[#lines + 1] = line end
+    for i, l in ipairs(lines) do lines[i] = cut(l, n) end
+    return lines
+end
+
+-- What deleting the song will do besides erasing it: one sentence, or nil.
+local function delete_note(s)
+    local use = P.uses(s.id)
+    if use == "current" then
+        if P.state == "playing" or P.state == "loading" then return "It's playing now: the music skips to the next song." end
+        return "It's paused now: playback stops."
+    elseif use == "queued" then
+        return "It also comes out of Up Next."
+    end
+end
+
+local function confirm_delete(s)
+    A.popup = nil
+    A.notify("Deleting " .. s.title .. "...")
+    Del.request(s, function(ok, err)
+        if ok then A.notify("Deleted " .. s.title)
+        else A.notify("Couldn't delete " .. s.title .. ": " .. tostring(err), 8) end
+    end)
+end
+
+-- "Delete this song?" Asked before a song's file is erased from its floppy.
+local function draw_confirm(lay)
+    local p = A.popup
+    local s = p.song
+    dim_behind(lay)
+    local note = delete_note(s)
+    local where = "floppy " .. tostring(s.disk)
+    if not lay.wide then
+        local lines = { { "Delete " .. s.title .. "?", T.text } }
+        local function add(text, colour)
+            for _, l in ipairs(wrap(text, lay.w - 2)) do lines[#lines + 1] = { l, colour } end
+        end
+        add("Erases it from " .. where .. ". This can't be undone.", T.dim)
+        if note then add(note, T.warn) end
+        local h = #lines + 2
+        local y = math.max(1, lay.h - h)
+        y = y + math.floor((h + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+        cv:fill(1, y, lay.w, h + 1, T.raised)
+        cv:region(1, y, lay.w, h + 1, function() end)
+        for i, l in ipairs(lines) do cv:text(2, y + i - 1, cut(l[1], lay.w - 2), l[2], T.raised) end
+        local by = y + #lines
+        cv:text(3, by, "Delete", T.danger, T.raised)
+        cv:region(1, by, lay.w, 1, function() confirm_delete(s) end)
+        cv:text(3, by + 1, "Cancel", T.accent, T.raised)
+        cv:region(1, by + 1, lay.w, 1, function() A.popup = nil end)
+        return
+    end
+
+    local w = U.clamp(math.floor(lay.w * 0.5), 34, 48)
+    local msg = wrap("Erases it from " .. where .. ".", w - 4)
+    for _, l in ipairs(wrap("This can't be undone.", w - 4)) do msg[#msg + 1] = l end
+    local warn = note and wrap(note, w - 4) or {}
+    local k = #msg + #warn
+    local h = 10 + k
+    local x = math.floor((lay.w - w) / 2) + 1
+    local y = math.max(2, math.floor((lay.bar - h) / 2) + 1)
+    y = y + math.floor((lay.h - y + 1) * (1 - ease((U.epoch() - (p.t0 or 0)) / SHEET_MS)) + 0.5)
+    cv:pill(x, y, w, h, T.raised, T.bg)
+    cv:region(x, y, w, h, function() end)
+    cv:center(x, y + 1, w, "Delete this song?", T.text, T.raised)
+    -- The song, as in the action sheet.
+    tile(x + 2, y + 3, 3, 2, art_colour(s), T.raised)
+    cv:text(x + 7, y + 3, cut(s.title, w - 9), T.text, T.raised)
+    cv:text(x + 7, y + 4, cut(artist_of(s) .. "  \183  " .. U.fmt_time(L.duration_ms(s)), w - 9), T.dim, T.raised)
+    local ly = y + 6
+    for _, l in ipairs(msg) do cv:center(x, ly, w, l, T.dim, T.raised); ly = ly + 1 end
+    for _, l in ipairs(warn) do cv:center(x, ly, w, l, T.warn, T.raised); ly = ly + 1 end
+    -- Cancel | Delete, split by hairlines.
+    local by = y + h - 3
+    cv:hline(x, by - 1, w, T.faint, T.raised, 48)
+    local half = math.floor(w / 2)
+    for r = 0, 2 do cv:sub(x + half, by + r, 1 + 4 + 16, T.faint, T.raised) end
+    cv:center(x, by + 1, half, "Cancel", T.accent, T.raised)
+    cv:region(x, by, half, 3, function() A.popup = nil end)
+    cv:center(x + half + 1, by + 1, w - half - 1, "Delete", T.danger, T.raised)
+    cv:region(x + half + 1, by, w - half - 1, 3, function() confirm_delete(s) end)
+end
+
 local function draw_sheet(lay)
     local p = A.popup
+    if p.confirm then return draw_confirm(lay) end
     local s = p.song
     local acts
     if p.qi then
@@ -4162,17 +4461,10 @@ local function draw_sheet(lay)
             { "Play Now", function() P.cmd("play", s) end },
             { "Play Next", function() P.enqueue(s, true); A.notify("Playing next: " .. s.title) end },
             { "Add to Up Next", function() P.enqueue(s); A.notify("Added to Up Next: " .. s.title) end },
+            { "Delete Song", function() A.popup = { song = s, confirm = true, t0 = U.epoch() }; animate(SHEET_MS + 50) end, true },
         }
     end
-    -- Dim everything behind the sheet.
-    local fg_dim = { [T.text] = T.faint, [T.accent] = T.faint, [T.good] = T.faint, [T.warn] = T.faint,
-        [T.dim] = T.raised, [T.faint] = T.raised, [T.sep] = T.side, [T.bg] = T.bg, [T.side] = T.bg, [T.raised] = T.side }
-    local bg_dim = { [T.side] = T.bg, [T.raised] = T.side, [T.text] = T.faint, [T.accent] = T.raised,
-        [T.good] = T.raised, [T.faint] = T.raised }
-    for _, c in ipairs(ART) do fg_dim[c] = T.raised; bg_dim[c] = T.raised end
-    cv:recolour(fg_dim, bg_dim)
-    -- Tapping outside the sheet closes it.
-    cv:region(1, 1, lay.w, lay.h, function() A.popup = nil end)
+    dim_behind(lay)
 
     local function act(fn) return function() A.popup = nil; fn() end end
     if not lay.wide then
@@ -5864,6 +6156,7 @@ local Ch = require("master.changer")
 local N = require("master.net")
 local P = require("master.player")
 local I = require("master.ingest")
+local Del = require("master.delete")
 local A = require("master.ui.app")
 local Con = require("master.console")
 local Inst = require("master.installer")
@@ -5938,7 +6231,7 @@ local function run()
     A.actions, Con.actions = actions, actions
 
     local mon, mon_name = find_monitor(cfg)
-    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task }
+    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task, Del.task }
     if mon then
         A.init(cfg, mon, mon_name)
         Con.monitor_name = mon_name

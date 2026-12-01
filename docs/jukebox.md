@@ -147,7 +147,13 @@ uploads.
 - **Sidebar:** *Library*, *Search*, *Up Next* and *Speakers*, plus *Scan new* / *Full scan* for
   floppies. Status messages (scans, imports, errors) show at the bottom of the sidebar.
 - **Library:** every song, sorted by title or artist. The letters down the right edge jump to that
-  letter and the arrows page through. Tap a song for *Play Now*, *Play Next* or *Add to Up Next*.
+  letter and the arrows page through. Tap a song for *Play Now*, *Play Next*, *Add to Up Next* or
+  *Delete Song*.
+- **Deleting a song:** *Delete Song* asks first, naming the floppy the song is on, and only
+  *Delete* on that screen erases the file from the floppy (loading it from the chest if needed).
+  There is no undo. If the song is playing, the music moves on to the next song (if it is paused,
+  playback stops); if it is in Up Next it comes out. If its floppy can't be found, the song stays and
+  the reason shows as a notice.
 - **Search:** on-screen keyboard; matches title and artist.
 - **Up Next:** upcoming songs; tap one to play it, move it to the top or remove it. *Shuffle* and
   *Clear* act on the queue; *Autoplay* keeps playing when the queue runs out (see below).
@@ -202,6 +208,7 @@ the master computer and type; the jukebox keeps running while you do. `help` lis
 | `find <words>` | Search title and artist; results are numbered. |
 | `play 3`, `add 3`, `next 3` | Play now, add to the end of Up Next, or play after this song. Instead of a number you can give search words, e.g. `add daft one more`. |
 | `queue`, `remove 2`, `clear` | List Up Next (numbered), remove one, or empty it. `play 2` after `queue` plays that entry. |
+| `delete <song>` | Delete a song from its floppy for good. It asks first: type `yes` to go ahead, anything else keeps it. |
 | `shuffle [on/off]`, `repeat [off/all/one]`, `autoplay [on/off]` | Modes. |
 | `speakers` | Every speaker: ID, name, online, volume, position. |
 | `rename <spk> <new name>` | Rename a speaker. `rename 12 Kitchen left` |

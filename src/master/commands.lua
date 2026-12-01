@@ -5,12 +5,14 @@ local L = require("master.library")
 local P = require("master.player")
 local N = require("master.net")
 local I = require("master.ingest")
+local Del = require("master.delete")
 
 local Cmd = {}
 Cmd.actions = {}                         -- rescan / installer / gps_disk / show_key (set by main and console)
 Cmd.out = function(text, colour) end     -- set by the console
 local results = {}                       -- songs listed by the last find / queue, for "play 3"
 local results_are_queue = false          -- true when results came from "queue" (numbers = queue slots)
+local to_delete = nil                    -- song "delete" asked about; "yes" deletes it
 
 local function say(fmt, ...)
     Cmd.out(select("#", ...) > 0 and fmt:format(...) or fmt)
@@ -147,7 +149,7 @@ def("help", "help [command]", "List commands, or explain one.", function(args)
         return
     end
     say("Playback:  play [song], pause, skip, prev, stop, seek m:ss, vol 0-100")
-    say("Songs:     find <words>, add <song>, next <song>, queue, remove <n>, clear")
+    say("Songs:     find <words>, add <song>, next <song>, queue, remove <n>, clear, delete <song>")
     say("Modes:     shuffle, repeat [off|all|one], autoplay [on|off]")
     say("Speakers:  speakers, rename <spk> <name>, vol <spk> <0-200>, mute/unmute <spk|all>")
     say("           pos <spk> <x> <y> <z>|clear, forget <spk>, update [spk], resync")
@@ -252,6 +254,18 @@ def("queue", "queue", "List Up Next. Then: play 2, remove 2.", function()
     say("Up Next (%d):", #songs)
     list_songs(songs, 15)
     results_are_queue = true
+end)
+
+def("delete", "delete <song>", "Delete a song from its floppy for good. Asks first: type yes to go ahead.", function(args)
+    local s, err = find_song(args)
+    if not s then return warn(err) end
+    say("Delete %s - %s from floppy %s? This can't be undone.", s.title,
+        s.artist ~= "" and s.artist or "Unknown Artist", tostring(s.disk))
+    local use = P.uses(s.id)
+    if use == "current" then say("It's the current song: the music moves on (or stops, if paused).")
+    elseif use == "queued" then say("It also comes out of Up Next.") end
+    say("Type yes to delete it, anything else to keep it.")
+    to_delete = s
 end)
 
 def("remove", "remove <n>", "Remove song n from Up Next (numbers from: queue).", function(args)
@@ -409,6 +423,18 @@ Cmd.order = order
 ---------------------------------------------------------------------------
 function Cmd.run(line)
     local words = Cmd.split(line)
+    local pending = to_delete
+    to_delete = nil
+    if pending and #words == 1 and (words[1]:lower() == "yes" or words[1]:lower() == "y") then
+        if not L.by_id[pending.id] then return warn("%s is no longer in the library", pending.title) end
+        say("Deleting %s...", pending.title)
+        Del.request(pending, function(ok, err)
+            if ok then say("Deleted %s - %s", pending.title, pending.artist)
+            else warn("Couldn't delete %s: %s", pending.title, tostring(err)) end
+        end)
+        return
+    end
+    if pending then say("Kept %s", pending.title) end
     if #words == 0 then return end
     local name = words[1]:lower()
     name = alias[name] or name

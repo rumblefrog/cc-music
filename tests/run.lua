@@ -746,6 +746,165 @@ do
     check(m3.alive and not m3.crash, "6x4: no crash", m3.crash)
 end
 
+print("\n[integration] deleting songs")
+do
+    local sim5 = Sim.new()
+    local d1 = sim5:new_disk("jb-001"); d1.id = 501
+    local d2 = sim5:new_disk("jb-002"); d2.id = 502
+    local d3 = sim5:new_disk("jb-003"); d3.id = 503
+    local function put(d, name, secs) d.fs.files[name] = ("\170"):rep(6000 * secs) end
+    put(d1, "Ann__Alpha.dfpwm", 30); put(d1, "Bob__Bravo.dfpwm", 30); put(d1, "Cy__Charlie.dfpwm", 30)
+    put(d1, "Dee__Delta.dfpwm", 30)
+    put(d2, "Eve__Echo.dfpwm", 30)
+    put(d3, "Fay__Foxtrot.dfpwm", 30)
+    local ch = sim5:make_chest("minecraft:chest_0", 27); ch.slots[1], ch.slots[2], ch.slots[3] = d1, d2, d3
+    sim5:make_drive("drive_0"); sim5:make_drive("drive_1")
+    local m5 = sim5:add_computer({ id = 1 })
+    sim5:write_file(m5, "/startup.lua", master_src)
+    sim5:write_file(m5, "/jukebox/config.lua", "{ autoplay = false }")
+    sim5:attach(m5, "top", sim5:make_modem("top"))
+    local mon5 = sim5:make_monitor("monitor_0", 82, 40)
+    sim5:attach(m5, "monitor_0", mon5)
+    sim5:attach_wired(m5)
+    local sp = sim5:add_computer({ id = 51 })
+    sim5:write_file(sp, "/startup.lua", speaker_baked)
+    sim5:attach(sp, "back", sim5:make_modem("back"))
+    local spk = sim5:make_speaker("top"); sim5:attach(sp, "top", spk)
+    sim5:start()
+    local function has(t) return Sim.find_text(mon5, t) ~= nil end
+    local function screen() return table.concat(mon5.rows, "\n") end
+    local function tap(t, dx)
+        sim5:run_until(function() return has(t) end, 1000)
+        local x, y = Sim.find_text(mon5, t)
+        assert(x, "not on the monitor: " .. t .. "\n" .. screen())
+        sim5:queue(m5, "monitor_touch", "monitor_0", x + (dx or 0), y)
+        sim5:run_for(150)
+    end
+    -- The now-playing bar is the bottom 8 rows.
+    local function bar_has(t)
+        for y = mon5.h - 7, mon5.h do if mon5.rows[y]:find(t, 1, true) then return true end end
+        return false
+    end
+    local function out_has(t)
+        for i = #m5.output, math.max(1, #m5.output - 60), -1 do
+            if m5.output[i]:find(t, 1, true) then return true end
+        end
+        return false
+    end
+    local function type_line(text)
+        for c in text:gmatch(".") do sim5:queue(m5, "char", c) end
+        sim5:queue(m5, "key", 257)
+        sim5:run_for(300)
+    end
+    check(sim5:run_until(function() return has("6 songs on 3 floppies") end, 20000), "delete: library loads", screen())
+
+    -- A song nobody is listening to, on a floppy in the chest.
+    tap("Echo"); tap("Delete Song")
+    sim5:run_for(300) -- the dialog slides in
+    check(has("Delete this song?") and has("floppy jb-002") and has("This can't be undone."),
+        "delete: asks first, naming the floppy", screen())
+    tap("Cancel")
+    check(not has("Delete this song?") and has("Echo") and d2.fs.files["Eve__Echo.dfpwm"],
+        "delete: Cancel keeps the song")
+    tap("Echo"); tap("Delete Song"); tap("Delete  ")
+    check(sim5:run_until(function() return has("5 songs on 3 floppies") end, 5000), "delete: the library drops it",
+        screen())
+    check(sim5:run_until(function() return d2.fs.files["Eve__Echo.dfpwm"] == nil end, 5000),
+        "delete: the file is erased from its floppy")
+    check(sim5:run_until(function() return has("Deleted Echo") end, 2000), "delete: says it's done", screen())
+
+    -- The song that is playing: the music moves on to the next one.
+    tap("Alpha"); tap("Play Now")
+    check(sim5:run_until(function() return bar_has("Alpha") and has(PAUSE) end, 4000), "delete: Alpha playing")
+    tap("Bravo"); tap("Add to Up Next")
+    tap("Charlie"); tap("Add to Up Next")
+    sim5:run_for(3000)
+    tap("Alpha"); tap("Delete Song")
+    sim5:run_for(300)
+    check(has("It's playing now"), "delete: warns that the song is playing", screen())
+    tap("Delete  ")
+    check(sim5:run_until(function() return bar_has("Bravo") and has(PAUSE) end, 5000),
+        "delete: playing song deleted, the next one plays", screen())
+    check(sim5:run_until(function() return d1.fs.files["Ann__Alpha.dfpwm"] == nil end, 5000), "delete: and its file is gone")
+    local n = #spk.timeline
+    check(sim5:run_until(function() return #spk.timeline > n + 2 end, 5000), "delete: speakers keep playing")
+
+    -- A queued song comes out of Up Next.
+    tap("Charlie"); tap("Delete Song")
+    sim5:run_for(300)
+    check(has("of Up Next"), "delete: mentions Up Next for a queued song", screen())
+    tap("Delete  ")
+    check(sim5:run_until(function() return d1.fs.files["Cy__Charlie.dfpwm"] == nil end, 5000), "delete: queued song erased")
+    check(sim5:run_until(function()
+        for y = 1, mon5.h do if mon5.rows[y]:match("Up Next%s+%d") then return false end end
+        return true
+    end, 2000), "delete: and taken out of Up Next", screen())
+    check(bar_has("Bravo"), "delete: the playing song carries on")
+
+    -- Paused: deleting the current song stops.
+    tap(PAUSE, 3)
+    check(sim5:run_until(function() return has(PLAY) end, 2000), "delete: paused")
+    tap("Bravo"); tap("Delete Song")
+    sim5:run_for(300)
+    check(has("playback stops"), "delete: says playback stops", screen())
+    tap("Delete  ")
+    check(sim5:run_until(function() return bar_has("Not Playing") end, 5000), "delete: paused song deleted, nothing playing",
+        screen())
+
+    -- The floppy is gone: the song stays.
+    ch.slots[3] = nil
+    tap("Foxtrot"); tap("Delete Song"); tap("Delete  ")
+    check(sim5:run_until(function() return has("Couldn't delete Foxtrot") end, 5000), "delete: missing floppy is reported",
+        screen())
+    check(has("Foxtrot") and has("2 songs on 3 floppies"), "delete: and the song is put back", screen())
+    ch.slots[3] = d3
+
+    -- Typed: delete <song>, then yes.
+    type_line("delete delta")
+    check(out_has("Delete Delta - Dee from floppy jb-001?"), "delete: typed command asks first")
+    type_line("status")
+    check(out_has("Kept Delta") and d1.fs.files["Dee__Delta.dfpwm"], "delete: anything but yes keeps it")
+    type_line("delete delta")
+    type_line("yes")
+    check(sim5:run_until(function() return d1.fs.files["Dee__Delta.dfpwm"] == nil end, 5000) and
+        sim5:run_until(function() return out_has("Deleted Delta - Dee") end, 2000), "delete: yes deletes it")
+    check(m5.alive and not m5.crash, "delete: no crash", m5.crash)
+end
+
+print("\n[integration] 6x4 monitor: delete confirmation fits")
+do
+    local sim6 = Sim.new()
+    local disk = sim6:new_disk("jb-001"); disk.id = 601
+    disk.fs.files["Kaito Mori__The Long Way Home Through the Bamboo Forest.dfpwm"] = ("\170"):rep(60000)
+    disk.fs.files["Ann__Alpha.dfpwm"] = ("\170"):rep(60000)
+    local ch = sim6:make_chest("minecraft:chest_0", 27); ch.slots[1] = disk
+    sim6:make_drive("drive_0")
+    local m6 = sim6:add_computer({ id = 1 })
+    sim6:write_file(m6, "/startup.lua", master_src)
+    sim6:write_file(m6, "/jukebox/config.lua", "{ autoplay = false }")
+    sim6:attach(m6, "top", sim6:make_modem("top"))
+    local mon6 = sim6:make_monitor("monitor_0", 61, 26)
+    sim6:attach(m6, "monitor_0", mon6)
+    sim6:attach_wired(m6)
+    sim6:start()
+    local function has(t) return Sim.find_text(mon6, t) ~= nil end
+    local function tap(t)
+        sim6:run_until(function() return has(t) end, 1000)
+        local x, y = Sim.find_text(mon6, t)
+        assert(x, "not on the 61x26 monitor: " .. t .. "\n" .. table.concat(mon6.rows, "\n"))
+        sim6:queue(m6, "monitor_touch", "monitor_0", x, y)
+        sim6:run_for(150)
+    end
+    check(sim6:run_until(function() return has("2 songs on 1 floppies") end, 20000), "6x4 delete: library loads")
+    tap("The Long Way"); tap("Delete Song")
+    sim6:run_for(300)
+    check(has("Delete this song?") and has("Cancel") and has("Delete  ") and has("floppy jb-001"),
+        "6x4 delete: the dialog fits", table.concat(mon6.rows, "\n"))
+    tap("Delete  ")
+    check(sim6:run_until(function() return has("1 songs on 1 floppies") end, 5000), "6x4 delete: deleted")
+    check(m6.alive and not m6.crash, "6x4 delete: no crash", m6.crash)
+end
+
 print("\n[integration] master without a monitor (UI on its own screen)")
 do
     local sim2 = Sim.new()

@@ -2,7 +2,7 @@
 -- Writes a frame log that tools/preview/render.py turns into a video.
 --
 -- Usage (from the repository root):
---   lua5.2 tools/preview/record.lua build/preview/frames.txt
+--   lua5.2 tools/preview/record.lua build/preview/frames.txt [width height] [delete]
 --
 -- Frame log format, one record per line:
 --   F <ms>                   the monitor changed; followed by "P <16 hex colours>" and one line per row:
@@ -251,6 +251,69 @@ local function tap_any(list, after)
     error("none of these on the monitor: " .. table.concat(list, ", "))
 end
 
+-- A song in the library list (not the now-playing bar), found from the top.
+local function tap_in_list(text, after)
+    for y = 1, H - 9 do
+        local x = mon.rows[y]:find(text, 1, true)
+        if x then return tap(x + math.floor((#text - 1) / 2), y, after) end
+    end
+    error("not in the list: " .. text .. "\n" .. table.concat(mon.rows, "\n"))
+end
+-- Title of the song in the now-playing bar.
+local function now_playing()
+    for y = H - (H < 34 and 5 or 7), H do
+        for _, s in ipairs(SONGS) do
+            if mon.rows[y]:find(s[1], 1, true) then return s[1] end
+        end
+    end
+end
+-- Open a song's action sheet from the library: jump to its letter, then tap it.
+local function open_song(title, after)
+    tap_text("Library", 600)
+    tap_index(title:sub(1, 1):upper(), 900)
+    tap_in_list(title, after)
+end
+
+-- Deleting songs (also run on its own: pass "delete" as the 4th argument).
+local function delete_tour()
+    caption("Delete a song: tap it, then Delete Song")
+    open_song("Kelp Garden", 1500)
+    tap_last("Delete Song", 1200)
+    caption("It asks first, and says which floppy the song is erased from")
+    hold(3500)
+    caption("Cancel keeps the song")
+    tap_last("Cancel", 1800)
+    caption("Delete erases it from its floppy and the library")
+    open_song("Kelp Garden", 1200)
+    tap_last("Delete Song", 1500)
+    tap_last("Delete  ", 1800)
+    caption("Gone from the library: one song fewer")
+    hold(2000)
+    local title = now_playing()
+    if title then
+        caption("The playing song: it warns the music will skip")
+        open_song(title, 1200)
+        tap_last("Delete Song", 4000)
+        caption("Delete: the next song starts")
+        tap_last("Delete  ", 6000)
+    end
+end
+
+if arg and arg[4] == "delete" then
+    caption("A song is playing, with more in Up Next")
+    open_song("Glass Lanterns", 800)
+    tap_last("Play Now", 1500)
+    open_song("Beacon", 800)
+    tap_last("Add to Up Next", 1500)
+    hold(1500)
+    delete_tour()
+    caption("Back to the library")
+    tap_text("Library", 3000)
+    out:close()
+    print(("wrote %s (%.1f s of video)"):format(out_path, sim.now / 1000))
+    return
+end
+
 caption("Library: every song, sorted by title")
 hold(2500)
 caption("Page through the list")
@@ -337,6 +400,8 @@ hold(800)
 tap_last("Save", 3500)
 caption("Speakers list with the new name and positions")
 tap_any({ "All Speakers", "\171 Back" }, 3500)
+
+delete_tour()
 
 caption("Back to the library")
 tap_text("Library", 3000)

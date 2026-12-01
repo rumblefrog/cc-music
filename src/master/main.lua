@@ -10,6 +10,7 @@ local Ch = require("master.changer")
 local N = require("master.net")
 local P = require("master.player")
 local I = require("master.ingest")
+local Del = require("master.delete")
 local A = require("master.ui.app")
 local Con = require("master.console")
 local Inst = require("master.installer")
@@ -84,7 +85,7 @@ local function run()
     A.actions, Con.actions = actions, actions
 
     local mon, mon_name = find_monitor(cfg)
-    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task }
+    local tasks = { P.task, N.task, Ch.task, I.task, I.filer_task, Del.task }
     if mon then
         A.init(cfg, mon, mon_name)
         Con.monitor_name = mon_name
