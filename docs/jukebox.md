@@ -54,7 +54,7 @@ the master treats every inventory it sees as floppy storage.
 | Advanced monitor strip | Touching the computer (or on a wired modem network with it). Any width, 1 block tall: 3 wide or more gets the big title; 2 wide uses plain text. Taller monitors work too. Several monitors on one computer all show it. |
 
 A display shows the title in large letters (scrolling when it doesn't fit), the artist, and the
-elapsed time with a progress bar. When nothing plays it shows the jukebox's name (`title` in the
+elapsed time with a progress bar. On a strip one block tall the artist line sits above the title. When nothing plays it shows the jukebox's name (`title` in the
 master's config) and "Nothing playing"; when it can't hear the master it says it's waiting. It picks
 the text scale itself, has no controls, and ignores touches, so it can go anywhere. A speaker
 computer with a monitor attached shows the same display while it plays.
